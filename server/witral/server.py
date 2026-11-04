@@ -37,10 +37,53 @@ from . import puerto_serial as PS
 from . import trabajos as TR
 from . import bitacora as BIT
 from . import audio as AU
+from . import descompilar as DC
 from .config import DestinoDesconocido
 from .seguridad import RutaFueraDeRaiz
 
 mcp = FastMCP("witral")
+
+# --- Llamadas en paralelo (ronda 21) -----------------------------------------
+# FastMCP llama a las tools SÍNCRONAS directo dentro del bucle de eventos: una
+# tool lenta (un buscar_contenido sobre un árbol enorme, un build síncrono en
+# remoto) congelaba al servidor entero y las demás llamadas vencían a los 60 s
+# del cliente aunque fueran triviales (se vio con adb_devices). El servidor ya
+# recibe los pedidos en paralelo; lo que faltaba era no bloquear el bucle.
+#
+# Este reemplazo de mcp.tool registra cada tool síncrona envuelta en una
+# corrutina que la ejecuta en un hilo. functools.wraps conserva nombre,
+# docstring y firma (inspect.signature sigue __wrapped__), así que el esquema
+# que ve el cliente no cambia. El nombre del módulo sigue apuntando a la
+# función original, síncrona: las pruebas y las llamadas internas no cambian.
+# El estado compartido (cache SSH, bitácora) tiene su propio candado.
+import functools as _functools
+import inspect as _inspect
+
+import anyio as _anyio
+
+_HILOS = _anyio.CapacityLimiter(8)
+_tool_fastmcp = mcp.tool
+
+
+def _tool_en_hilo(*args, **kwargs):
+    registrar = _tool_fastmcp(*args, **kwargs)
+
+    def decorar(fn):
+        if _inspect.iscoroutinefunction(fn):
+            return registrar(fn)
+
+        @_functools.wraps(fn)
+        async def en_hilo(*a, **k):
+            return await _anyio.to_thread.run_sync(
+                _functools.partial(fn, *a, **k), limiter=_HILOS)
+
+        registrar(en_hilo)
+        return fn
+
+    return decorar
+
+
+mcp.tool = _tool_en_hilo
 
 _cfg = C.cargar()
 
@@ -780,11 +823,20 @@ def _es_solo_lectura(comando: str) -> bool:
     return True
 
 
-def _a_powershell(comando: str) -> str:
+def _a_powershell(comando: str, progreso: bool = False) -> str:
     """Envuelve el comando para PowerShell vía -EncodedCommand (base64 de
     UTF-16LE): se escribe en sintaxis PowerShell normal y viaja intacto, sin
-    peleas de escapado con cmd."""
+    peleas de escapado con cmd.
+
+    Sin 'progreso' (por defecto) se antepone $ProgressPreference =
+    'SilentlyContinue'. Con la salida redirigida, PowerShell serializa cada
+    barra de progreso (Expand-Archive, Invoke-WebRequest, Copy-Item) como un
+    registro CLIXML en stderr: un Expand-Archive dejó 4 MB de eso en err.log y
+    run_esperar los devolvió enteros (ronda 21). Además, sin barra de progreso
+    Invoke-WebRequest baja varias veces más rápido."""
     import base64 as _b64
+    if not progreso:
+        comando = "$ProgressPreference = 'SilentlyContinue'\n" + comando
     cod = _b64.b64encode(comando.encode("utf-16-le")).decode("ascii")
     return f"powershell -NoProfile -NonInteractive -EncodedCommand {cod}"
 
@@ -838,7 +890,8 @@ def _huele_a_fallo_de_cmd(r: T.Resultado) -> bool:
     return any(s in err for s in _CMD_FALLO)
 
 
-def _envolver_shell(lg, comando: str, shell: str) -> tuple[str, str]:
+def _envolver_shell(lg, comando: str, shell: str,
+                    progreso: bool = False) -> tuple[str, str]:
     """
     Devuelve (comando_a_ejecutar, nota). 'shell':
       - "auto" (por defecto): en lugares Windows, PowerShell SOLO si se detecta
@@ -855,13 +908,14 @@ def _envolver_shell(lg, comando: str, shell: str) -> tuple[str, str]:
         motivo = _motivo_powershell(comando)
         if not motivo:
             return comando, ""
-        return _a_powershell(comando), f"[shell=auto: PowerShell por {motivo}]"
+        return (_a_powershell(comando, progreso),
+                f"[shell=auto: PowerShell por {motivo}]")
     if shell not in ("powershell", "ps", "pwsh"):
         raise ValueError(
             f"shell '{shell}' no soportado (usar \"auto\", \"powershell\" o \"cmd\").")
     if not es_win:
         raise ValueError("shell=\"powershell\" es solo para lugares Windows.")
-    return _a_powershell(comando), ""
+    return _a_powershell(comando, progreso), ""
 
 
 _RUN_TOPE = 45  # s: tope propio, por debajo del corte del cliente MCP (~60s)
@@ -915,7 +969,8 @@ def _aviso_sql_inline(cliente: str, comando: str) -> str:
 @mcp.tool()
 def run(comando: str, donde: str = "local", confirmado: bool = False,
         max_salida: int = 40000, shell: str = "auto",
-        segundos: int = _RUN_TOPE, sql_inline: bool = False) -> str:
+        segundos: int = _RUN_TOPE, sql_inline: bool = False,
+        progreso: bool = False) -> str:
     """
     Ejecuta un comando arbitrario en un lugar (local o remoto) y devuelve la
     salida. SIEMPRE requiere confirmado=True: es una escotilla de propósito
@@ -955,6 +1010,10 @@ def run(comando: str, donde: str = "local", confirmado: bool = False,
     tool tipada: sql(donde, comando) manda el SQL por stdin (sin escapado),
     psql_aplicar un .sql, sqlite un .db. Para pasar igual: sql_inline=True.
     Un fixture de prueba va envuelto en BEGIN ... ROLLBACK en UNA llamada a sql.
+
+    'progreso' (por defecto False): cuando el comando corre en PowerShell, las
+    barras de progreso van SILENCIADAS ($ProgressPreference). Redirigidas, se
+    vuelven registros CLIXML en stderr (megas con Expand-Archive). True las deja.
     """
     lg, aviso = _resolver(donde)
     if aviso:
@@ -976,7 +1035,7 @@ def run(comando: str, donde: str = "local", confirmado: bool = False,
             f"Para continuar igual, reintentar con confirmado=True."
         )
     try:
-        cmd, nota = _envolver_shell(lg, comando, shell)
+        cmd, nota = _envolver_shell(lg, comando, shell, progreso)
     except ValueError as e:
         return f"error: {e}"
     tope = max(5, min(int(segundos or _RUN_TOPE), _RUN_TOPE))
@@ -988,8 +1047,8 @@ def run(comando: str, donde: str = "local", confirmado: bool = False,
         # comando es de solo lectura => repetirlo en PowerShell es seguro.
         if (shell == "auto" and not nota and getattr(lg, "es_windows", False)
                 and _huele_a_fallo_de_cmd(r) and _es_solo_lectura(comando)):
-            r = T.ejecutar(lg, _a_powershell(comando), cwd=lg.raiz or None,
-                           timeout=tope)
+            r = T.ejecutar(lg, _a_powershell(comando, progreso),
+                           cwd=lg.raiz or None, timeout=tope)
             nota = ("[shell=auto: cmd falló por sintaxis/comando no reconocido; "
                     "reintentado en PowerShell]")
         BIT.anotar(_raiz_local(), donde, "run", comando, confirmado,
@@ -1011,7 +1070,8 @@ def run(comando: str, donde: str = "local", confirmado: bool = False,
 
 @mcp.tool()
 def run_async(comando: str, donde: str = "local", confirmado: bool = False,
-              shell: str = "auto", al_terminar: str = "") -> str:
+              shell: str = "auto", al_terminar: str = "",
+              progreso: bool = False) -> str:
     """
     Lanza un comando LARGO en segundo plano (detached) y devuelve un id al
     instante. Es la forma correcta de correr trabajos de minutos: el cliente
@@ -1031,6 +1091,9 @@ def run_async(comando: str, donde: str = "local", confirmado: bool = False,
     run_matar; recibe WITRAL_JOB y WITRAL_CODIGO (número o 'matado') en el
     entorno (%WITRAL_CODIGO% en cmd, $WITRAL_CODIGO en sh); su salida va a
     al_terminar.log, NO cambia el código del trabajo y tiene tope de 60s.
+
+    'shell' y 'progreso' como en `run`: en PowerShell las barras de progreso
+    van silenciadas salvo progreso=True (si no, llenan err.log de CLIXML).
     """
     lg, aviso = _resolver(donde)
     if aviso:
@@ -1049,9 +1112,9 @@ def run_async(comando: str, donde: str = "local", confirmado: bool = False,
                comando + (f"  [al_terminar: {al_terminar}]" if al_terminar else ""),
                confirmado, "lanzado", "")
     try:
-        comando, nota = _envolver_shell(lg, comando, shell)
+        comando, nota = _envolver_shell(lg, comando, shell, progreso)
         if al_terminar:
-            al_terminar, nota_hook = _envolver_shell(lg, al_terminar, shell)
+            al_terminar, nota_hook = _envolver_shell(lg, al_terminar, shell, progreso)
             if nota_hook:
                 nota = (nota + "\n" if nota else "") + "al_terminar: " + nota_hook
     except ValueError as e:
@@ -1821,11 +1884,19 @@ def adb_devices(donde: str = "local") -> str:
 
 @mcp.tool()
 def adb_shell(serial: str, comando: str, donde: str = "local") -> str:
-    """Ejecuta 'comando' en el shell del dispositivo 'serial'."""
+    """
+    Ejecuta 'comando' en el shell del dispositivo 'serial'. Si falla sin
+    ninguna salida, agrega un AVISO con las causas probables (run-as sobre una
+    app no debuggable o una carpeta que no existe, comillas anidadas de
+    `sh -c '...'` que se pierden entre cmd, adb y el sh del equipo).
+    """
     lg, aviso = _resolver(donde)
     if aviso:
         return aviso
-    return _fmt(M.adb_shell(lg, serial, comando))
+    r = M.adb_shell(lg, serial, comando)
+    salida = _fmt(r)
+    nota = M.aviso_shell_mudo(comando, r)
+    return f"{salida}\n{nota}" if nota else salida
 
 
 @mcp.tool()
@@ -1916,18 +1987,27 @@ def adb_relanzar(serial: str, paquete: str, donde: str = "local") -> str:
 
 @mcp.tool()
 def adb_logcat(serial: str, tags: str = "", nivel: str = "V", lineas: int = 200,
-               limpiar_antes: bool = False, donde: str = "local") -> str:
+               limpiar_antes: bool = False, donde: str = "local",
+               filtro: str = "") -> str:
     """
     Captura logcat del dispositivo (modo dump: vuelca y sale, no streaming).
     'tags': tags separados por coma para filtrar (ej. "NavMenuOperacion,Anulacion");
     vacío = todo. 'nivel': mínimo V/D/I/W/E. 'lineas': últimas N líneas (tail).
     'limpiar_antes': limpia el buffer para capturar solo lo nuevo (flujo: limpiar,
     reproducir el caso en el POS, volver a llamar sin limpiar_antes).
+
+    'filtro': consulta con la sintaxis del Logcat de Android Studio. Ej.:
+      package:com.ejemplo.pagos package:com.ejemplo.launcher -tag:chatty
+      tag:Red level:W message:venta     tag~:^Red     -message~:GC.freed
+    Claves: package (por PID, resuelto al momento con pidof), pid, tag, message,
+    level; '~' después de la clave = regex; '-' adelante = excluir; palabra
+    suelta = message. Misma clave = O, claves distintas = Y. Comillas dobles
+    para espacios: message:"no se pudo".
     """
     lg, aviso = _resolver(donde)
     if aviso:
         return aviso
-    return _fmt(M.adb_logcat(lg, serial, tags, nivel, lineas, limpiar_antes))
+    return _fmt(M.adb_logcat(lg, serial, tags, nivel, lineas, limpiar_antes, filtro))
 
 
 @mcp.tool()
@@ -2254,11 +2334,41 @@ def gradle_errores(job_id: str, donde: str = "local", maximo: int = 60) -> str:
         return f"error: {e}"
 
 
+# --- Descompilar ------------------------------------------------------------
+
+@mcp.tool()
+def descompilar(archivo: str, destino: str = "", recursos: bool = False,
+                rehacer: bool = False, donde: str = "local") -> str:
+    """
+    Descompila un APK / JAR / AAR / DEX con jadx y deja el código Java en
+    '<destino>/sources' (por defecto _qa_out/<nombre>-src). Corre como TRABAJO
+    asíncrono: devuelve el id al instante; seguirlo con run_esperar(id).
+    Después se lee con buscar_contenido(objetivo=..., incluir="*.java") y leer.
+
+    Para entender cómo hace algo una app sin documentación (un launcher, un
+    SDK cerrado): firmas, endpoints, tópicos, formatos de mensaje.
+
+    'recursos'=True también decodifica recursos (más lento; por defecto solo
+    código). Si el destino ya tiene contenido no se repite, salvo rehacer=True.
+    jadx termina con código 1 cuando alguna clase no se pudo reconstruir: es
+    normal y el resto queda bien. Solo lugar local. Requiere jadx en
+    <raiz>/.witral/herramientas/jadx (o WITRAL_JADX); si falta, el error dice
+    cómo instalarlo.
+    """
+    lg, aviso = _resolver(donde)
+    if aviso:
+        return aviso
+    try:
+        return DC.descompilar(lg, archivo, destino, recursos, rehacer)
+    except RutaFueraDeRaiz as e:
+        return f"error: {e}"
+
+
 # --- Búsqueda ---------------------------------------------------------------
 
 @mcp.tool()
 def buscar_nombre(objetivo: str = "", patron: str = "", donde: str = "local",
-                  proyecto: str = "") -> str:
+                  proyecto: str = "", excluir: str = "") -> str:
     """
     Busca por NOMBRE de archivo bajo 'objetivo': un proyecto, o cualquier
     carpeta del lugar. El patrón es REGEX (ej. '\\.apk$'), pero si no compila
@@ -2269,6 +2379,10 @@ def buscar_nombre(objetivo: str = "", patron: str = "", donde: str = "local",
     Antes esta tool lo llamaba 'proyecto' y la de al lado 'objetivo', dos
     nombres para el mismo concepto. 'proyecto' se sigue aceptando como alias
     para no romper llamadas viejas.
+
+    'excluir': globs separados por espacio, de carpetas o archivos que no se
+    recorren, además de los de siempre (build, .git, node_modules, .next,
+    .venv…). '.*' descarta todo lo oculto. Se corta a los 40 s con lo hallado.
     """
     lg, aviso = _resolver(donde)
     if aviso:
@@ -2280,7 +2394,7 @@ def buscar_nombre(objetivo: str = "", patron: str = "", donde: str = "local",
     if not patron:
         return "error: falta 'patron' (regex o glob del nombre de archivo)."
     try:
-        return B.buscar_nombre(lg, donde_buscar, patron)
+        return B.buscar_nombre(lg, donde_buscar, patron, excluir)
     except RutaFueraDeRaiz as e:
         return f"error: {e}"
 
@@ -2288,7 +2402,8 @@ def buscar_nombre(objetivo: str = "", patron: str = "", donde: str = "local",
 @mcp.tool()
 def buscar_contenido(objetivo: str, patron: str, incluir: str = "",
                      antes: int = 0, despues: int = 0,
-                     max_resultados: int = 200, donde: str = "local") -> str:
+                     max_resultados: int = 200, donde: str = "local",
+                     excluir: str = "") -> str:
     """
     grep de contenido (regex) en un ARCHIVO o una CARPETA/proyecto.
     Si 'objetivo' es un archivo, busca solo en él (reemplaza al viejo
@@ -2302,6 +2417,12 @@ def buscar_contenido(objetivo: str, patron: str, incluir: str = "",
 
     'max_resultados' (por defecto 200): tope de coincidencias; al alcanzarlo corta
     y avisa, para que una búsqueda amplia no devuelva un muro. 0 = sin tope.
+
+    'excluir': globs separados por espacio, de carpetas o archivos que no se
+    recorren, además de los de siempre (build, .git, node_modules, .next,
+    .venv, *.min.js, *.map…). '.*' descarta todo lo oculto. Cada línea
+    encontrada se recorta a 300 chars (el JS minificado llenaba la respuesta) y
+    en local la búsqueda se corta a los 40 s devolviendo lo hallado.
     """
     lg, aviso = _resolver(donde)
     if aviso:
@@ -2310,7 +2431,8 @@ def buscar_contenido(objetivo: str, patron: str, incluir: str = "",
         return B.buscar_contenido(lg, objetivo, patron,
                                   incluir.split() if incluir else None,
                                   antes=antes, despues=despues,
-                                  max_resultados=max_resultados)
+                                  max_resultados=max_resultados,
+                                  excluir=excluir)
     except RutaFueraDeRaiz as e:
         return f"error: {e}"
 

@@ -30,8 +30,141 @@ def adb_shell(lugar: Lugar, serial: str, comando: str) -> T.Resultado:
     return T.ejecutar(lugar, ["adb", "-s", serial, "shell", comando])
 
 
+def aviso_shell_mudo(comando: str, r: T.Resultado) -> str:
+    """
+    Explicación para un adb shell que FALLÓ SIN DECIR NADA (código distinto de
+    0, sin stdout ni stderr), o "" si no es el caso. Ronda 21: un
+    `run-as <pkg> sh -c '...; ...'` devolvió 255 vacío, ni el comando siguiente
+    del mismo shell corrió, y no había forma de saber por qué.
+    """
+    if r.codigo == 0 or (r.salida or "").strip() or (r.error or "").strip():
+        return ""
+    causas = []
+    if "run-as" in comando:
+        causas.append(
+            "run-as: la app debe ser DEBUGGABLE y estar instalada; dentro de "
+            "run-as el directorio de trabajo es el de la app y una carpeta que "
+            "todavía no existe (p. ej. files/ antes del primer arranque) hace "
+            "fallar el comando sin mensaje.")
+    if re.search(r"\bsh\s+-c\s+'", comando) or comando.count("'") >= 2:
+        causas.append(
+            "comillas anidadas: el comando pasa por cmd (Windows) -> adb -> el sh "
+            "del equipo, y un `sh -c '...'` con ; o && adentro puede llegar "
+            "partido. Separar en llamadas adb_shell simples (una acción por "
+            "llamada), o escribir un script con adb_push y ejecutarlo con sh.")
+    if not causas:
+        causas.append("revisar el comando paso a paso en llamadas separadas.")
+    return (f"AVISO: el comando falló (código {r.codigo}) sin ninguna salida.\n"
+            + "\n".join(f"  - {c}" for c in causas))
+
+
+# --- Filtro de logcat estilo Android Studio (ronda 21) ------------------------
+#
+# Misma sintaxis que el buscador del Logcat de Android Studio, para no aprender
+# otra:  package:com.ejemplo.pagos tag:Red -tag:chatty level:W message:venta
+#
+#   package:<pkg>   líneas de los procesos de esa app (por PID, resuelto con
+#                   pidof al momento de la llamada; varios package: = OR)
+#   pid:<n>         ese PID
+#   tag:<txt>       el tag CONTIENE txt          tag~:<regex>     por regex
+#   message:<txt>   el mensaje contiene txt      message~:<regex> por regex
+#   level:<V|D|I|W|E|F>   nivel mínimo
+#   palabra suelta  como message:
+#   -<clave>:...    niega (excluye lo que calce): -tag:chatty -message~:GC
+#
+# Términos de la misma clave se combinan con O; claves distintas con Y; los
+# negados siempre excluyen. Entre comillas dobles se puede poner espacios:
+# message:"no se pudo".
+
+_LINEA_LOGCAT = re.compile(
+    r"^\d\d-\d\d\s+\d\d:\d\d:\d\d\.\d+\s+(\d+)\s+(\d+)\s+([VDIWEFAS])\s+(.*?)\s*: ?(.*)$")
+_NIVELES = "VDIWEFA"
+
+
+def _partir_filtro(filtro: str) -> list[str]:
+    import shlex
+    try:
+        return shlex.split(filtro, posix=True)
+    except ValueError:
+        return filtro.split()
+
+
+def _compilar_filtro(filtro: str):
+    """Devuelve (condiciones, paquetes, error). condiciones: lista de
+    (negado, clave, valor, es_regex)."""
+    conds, paquetes = [], []
+    for termino in _partir_filtro(filtro):
+        negado = termino.startswith("-") and ":" in termino
+        cuerpo = termino[1:] if negado else termino
+        if ":" in cuerpo:
+            clave, valor = cuerpo.split(":", 1)
+        else:
+            clave, valor = "message", cuerpo
+        es_regex = clave.endswith("~")
+        clave = clave.rstrip("~").lower()
+        if clave in ("msg",):
+            clave = "message"
+        if clave not in ("package", "pid", "tag", "message", "level"):
+            return None, None, (f"error: clave '{clave}' no soportada en el filtro "
+                                f"(usar package, pid, tag, message, level; ~ para regex).")
+        if es_regex:
+            try:
+                valor = re.compile(valor)
+            except re.error as e:
+                return None, None, f"error: regex inválida en '{termino}': {e}"
+        if clave == "level":
+            valor = str(valor).upper()[:1]
+            if valor not in _NIVELES:
+                return None, None, f"error: nivel '{valor}' inválido (V D I W E F)."
+        if clave == "package":
+            paquetes.append(valor)  # también los negados: hay que saber sus PID
+        conds.append((negado, clave, valor, es_regex))
+    return conds, paquetes, ""
+
+
+def _calza(cond, campos: dict) -> bool:
+    _, clave, valor, es_regex = cond
+    if clave == "level":
+        return _NIVELES.index(campos["level"]) >= _NIVELES.index(valor) \
+            if campos["level"] in _NIVELES else False
+    if clave == "package":
+        return campos["pid"] in campos["pids_de"].get(valor, set())
+    texto = campos[clave]
+    if es_regex:
+        return bool(valor.search(texto))
+    if clave == "pid":
+        return texto == str(valor)
+    return str(valor) in texto
+
+
+def filtrar_logcat(texto: str, conds, pids_de: dict) -> list[str]:
+    """Aplica el filtro a un volcado de logcat (formato threadtime). Las líneas
+    que no son de logcat (continuaciones) siguen la suerte de la anterior."""
+    positivos: dict[str, list] = {}
+    negativos = []
+    for c in conds:
+        (negativos if c[0] else positivos.setdefault(c[1], [])).append(c)
+    out, ultima = [], False
+    for linea in texto.splitlines():
+        m = _LINEA_LOGCAT.match(linea)
+        if not m:
+            if ultima:
+                out.append(linea)
+            continue
+        campos = {"pid": m.group(1), "level": m.group(3), "tag": m.group(4),
+                  "message": m.group(5), "pids_de": pids_de}
+        ok = all(any(_calza(c, campos) for c in grupo) for grupo in positivos.values())
+        if ok and negativos:
+            ok = not any(_calza(c, campos) for c in negativos)
+        ultima = ok
+        if ok:
+            out.append(linea)
+    return out
+
+
 def adb_logcat(lugar: Lugar, serial: str, tags: str = "", nivel: str = "V",
-               lineas: int = 200, limpiar_antes: bool = False) -> T.Resultado:
+               lineas: int = 200, limpiar_antes: bool = False,
+               filtro: str = "") -> T.Resultado:
     """
     Captura logcat del dispositivo en modo DUMP (-d): vuelca lo que hay y sale,
     NO se queda en streaming (que colgaría la tool). 'tags': uno o varios tags
@@ -39,11 +172,15 @@ def adb_logcat(lugar: Lugar, serial: str, tags: str = "", nivel: str = "V",
     'nivel': mínimo (V/D/I/W/E). 'lineas': cuántas líneas finales devolver (tail).
     'limpiar_antes': si True, hace 'logcat -c' antes para capturar solo lo nuevo
     (útil: limpiar, reproducir el caso en el POS, luego capturar).
+    'filtro': consulta estilo Android Studio (ver arriba). Se combina con
+    'tags' y 'nivel' si se dan.
     """
     if limpiar_antes:
         T.ejecutar(lugar, ["adb", "-s", serial, "logcat", "-c"])
         return T.Resultado(0, "logcat limpiado. Reproducir el caso y volver a "
                               "llamar adb_logcat sin limpiar_antes para capturar.", "")
+    if filtro.strip():
+        return _logcat_filtrado(lugar, serial, tags, nivel, lineas, filtro)
     args = ["adb", "-s", serial, "logcat", "-d"]
     if tags:
         # Filtro por tag: "Tag:Nivel ... *:S" silencia el resto.
@@ -59,6 +196,38 @@ def adb_logcat(lugar: Lugar, serial: str, tags: str = "", nivel: str = "V",
         if len(partes) > lineas:
             r = T.Resultado(r.codigo, "\n".join(partes[-lineas:]), r.error)
     return r
+
+
+def _logcat_filtrado(lugar: Lugar, serial: str, tags: str, nivel: str,
+                     lineas: int, filtro: str) -> T.Resultado:
+    conds, paquetes, error = _compilar_filtro(filtro)
+    if error:
+        return T.Resultado(1, "", error)
+    if tags:
+        for t in [x.strip() for x in tags.split(",") if x.strip()]:
+            conds.append((False, "tag", t, False))
+    if nivel and nivel.upper()[:1] in _NIVELES and nivel.upper()[:1] != "V":
+        conds.append((False, "level", nivel.upper()[:1], False))
+    # PIDs de cada paquete, ahora. Un proceso que se reinicia cambia de PID:
+    # las líneas del proceso anterior no entran (igual que en Android Studio).
+    pids_de, notas = {}, []
+    for pkg in paquetes:
+        rp = T.ejecutar(lugar, ["adb", "-s", serial, "shell", "pidof", pkg], timeout=15)
+        pids = set((rp.salida or "").split())
+        pids_de[pkg] = pids
+        if not pids:
+            notas.append(f"[package:{pkg} no tiene proceso vivo: no hay líneas suyas]")
+    r = T.ejecutar(lugar, ["adb", "-s", serial, "logcat", "-d", "-v", "threadtime"],
+                   timeout=30)
+    if not r.ok:
+        return r
+    out = filtrar_logcat(r.salida or "", conds, pids_de)
+    total = len(out)
+    if len(out) > lineas:
+        out = out[-lineas:]
+    cabecera = notas + [f"[filtro: {filtro} -> {total} líneas"
+                        + (f", mostrando las últimas {lineas}]" if total > lineas else "]")]
+    return T.Resultado(0, "\n".join(cabecera + out), r.error)
 
 
 def _adb_modelo(lugar: Lugar, serial: str) -> str | None:

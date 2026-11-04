@@ -7,6 +7,56 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [No publicado]
 
+### Ronda 21 — llamadas en paralelo, búsqueda acotada, logcat filtrado y descompilar
+
+Feedback de una jornada con un POS, una nube de terceros y un servidor propio.
+
+**Cambiado**
+- **Las tools corren en hilos** (hasta 8 a la vez). FastMCP llamaba a las tools
+  síncronas dentro del bucle de eventos: una sola llamada lenta (un
+  `buscar_contenido` sobre un árbol enorme) congelaba al servidor y hasta un
+  `adb_devices` vencía a los 60 s. Ahora `mcp.tool` registra cada tool envuelta
+  en una corrutina que la corre en un hilo; nombre, docstring y esquema no
+  cambian. El cache de conexiones SSH y la bitácora tienen candado.
+- La guía (`WITRAL_PARA_CLAUDE.md`) quedó con lo de uso diario: catálogo, tabla,
+  limitaciones, recetario y operación (de ~1.470 a ~850 líneas). Las notas de
+  sesión de las rondas 2-18 pasaron tal cual a `references/historial.md`.
+- Una copia de la guía fuera del repo pasa a ser solo un aviso que apunta a la
+  del repo. Plantilla para otras instalaciones: `references/aviso-guia.ejemplo.md`
+  (y sección 9 de `INSTALL.md`).
+
+**Añadido**
+- `buscar_contenido` / `buscar_nombre`: parámetro `excluir` (globs de carpetas
+  o archivos; `.*` descarta todo lo oculto). Exclusiones por defecto nuevas:
+  `.next`, `.nuxt`, `.turbo`, `.angular`, `coverage`, `*.min.js`, `*.min.css`,
+  `*.map`, `*.lock`. Cada línea encontrada se recorta a 300 chars y en local el
+  recorrido se corta a los 40 s con lo hallado. Una búsqueda sobre una app
+  Next.js había devuelto 1,9 MB de JS minificado.
+- `run` / `run_async`: parámetro `progreso` (False por defecto). En PowerShell
+  se antepone `$ProgressPreference='SilentlyContinue'`: con la salida
+  redirigida, cada barra de progreso se volvía un registro CLIXML en stderr (un
+  `Expand-Archive` dejó 4 MB en `err.log` y `run_esperar` los devolvió). Aplica
+  también al `al_terminar` de `run_async`.
+- `adb_shell`: si el comando falla sin ninguna salida, agrega un AVISO con las
+  causas probables (`run-as` sobre app no debuggable o carpeta inexistente;
+  comillas anidadas de `sh -c '...'` perdidas entre cmd, adb y el sh del equipo).
+- `adb_logcat`: parámetro `filtro` con la sintaxis del Logcat de Android Studio
+  (`package:`, `pid:`, `tag:`, `message:`, `level:`, `~` para regex, `-` para
+  excluir). `package:` resuelve los PID con `pidof` al momento.
+- `descompilar(archivo, destino, recursos, rehacer, donde)` — corre jadx sobre
+  un APK / JAR / AAR / DEX como trabajo asíncrono y deja el código en
+  `<destino>/sources` (por defecto `_qa_out/<nombre>-src`). No repite si el
+  destino ya está poblado. Nació para leer una app de terceros cuyo protocolo
+  (firma de un login, tópicos MQTT) no estaba documentado en ninguna parte.
+  jadx se instala fuera del repo, en `<raiz>/.witral/herramientas/jadx` (o
+  `WITRAL_JADX`); si falta, el error trae el comando de instalación.
+
+**Pruebas**
+- `server/pruebas_ronda21.py` (`--serial` agrega el filtro de logcat contra un
+  equipo real y `--apk` una descompilación real). En `pruebas_ronda14.py` se
+  ajustó la que verificaba el comando codificado, que ahora lleva el silenciado
+  del progreso adelante.
+
 ### Ronda 19 — transcribir audio
 
 **Añadido**

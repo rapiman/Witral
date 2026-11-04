@@ -234,6 +234,16 @@ línea y columna a corregir.
 
 ---
 
+## 9. La guía para Claude
+
+La guía de uso (`WITRAL_PARA_CLAUDE.md`) vive en la raíz del repo y se
+actualiza con cada ronda. Si tus instrucciones a Claude apuntan a una ruta fuera
+del repo, no copies la guía ahí: pon el aviso de
+`references/aviso-guia.ejemplo.md`, reemplazando `<RUTA_DEL_REPO>`. Una copia
+fuera del repo se congela y empieza a decir cosas que ya no son ciertas.
+
+---
+
 ## Problemas frecuentes
 
 - **El servidor no aparece / "disconnected"**: revisa el log del cliente.

@@ -33,9 +33,13 @@ venía a observar es peor que no tenerla.
 from __future__ import annotations
 
 import datetime as _dt
+import threading as _threading
 from pathlib import Path
 
 _ARCHIVO = "cmd.log"
+# Las tools corren en hilos (ronda 21): dos `run` simultáneos no deben
+# intercalar sus líneas en el archivo.
+_candado = _threading.Lock()
 _TOPE_COMANDO = 2000  # chars; lo que pase de ahí se corta con marca
 
 
@@ -69,7 +73,7 @@ def anotar(raiz_local: str | None, lugar: str, tool: str, comando: str,
             str(duracion_ms),
             _aplanar(comando),
         ])
-        with destino.open("a", encoding="utf-8", newline="\n") as f:
+        with _candado, destino.open("a", encoding="utf-8", newline="\n") as f:
             f.write(linea + "\n")
     except Exception:
         pass

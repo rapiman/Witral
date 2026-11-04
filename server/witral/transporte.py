@@ -17,6 +17,7 @@ from __future__ import annotations
 import subprocess
 import os as _os
 import tempfile as _tempfile
+import threading as _threading
 from dataclasses import dataclass
 
 from .config import Lugar, SSHConfig
@@ -49,8 +50,19 @@ class TransporteError(Exception):
 
 _clientes: dict[str, "paramiko.SSHClient"] = {}
 
+# Las tools corren en hilos (ronda 21): dos llamadas simultáneas al mismo lugar
+# no deben abrir dos conexiones ni pisarse el cache. El candado cubre solo la
+# obtención del cliente; una vez obtenido, paramiko abre un canal por comando y
+# el Transport es seguro entre hilos.
+_candado_clientes = _threading.RLock()
+
 
 def _cliente_ssh(lugar: Lugar) -> "paramiko.SSHClient":
+    with _candado_clientes:
+        return _cliente_ssh_sin_candado(lugar)
+
+
+def _cliente_ssh_sin_candado(lugar: Lugar) -> "paramiko.SSHClient":
     if not _HAY_PARAMIKO:
         raise TransporteError(
             "paramiko no está instalado; no se puede operar en remoto. "
@@ -147,12 +159,13 @@ def _ruta_known_hosts():
 
 
 def cerrar_todo() -> None:
-    for cli in _clientes.values():
-        try:
-            cli.close()
-        except Exception:
-            pass
-    _clientes.clear()
+    with _candado_clientes:
+        for cli in _clientes.values():
+            try:
+                cli.close()
+            except Exception:
+                pass
+        _clientes.clear()
 
 
 # --- Ejecución de comandos --------------------------------------------------
@@ -349,7 +362,8 @@ def _es_error_conexion(e: Exception) -> bool:
 
 def _descartar_cliente(lugar: Lugar) -> None:
     """Saca el cliente del cache y lo cierra, para forzar reconexión limpia."""
-    cli = _clientes.pop(lugar.nombre, None)
+    with _candado_clientes:
+        cli = _clientes.pop(lugar.nombre, None)
     if cli is not None:
         try:
             cli.close()

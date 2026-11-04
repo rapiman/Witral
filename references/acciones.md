@@ -3,8 +3,8 @@
 Catálogo de las acciones (tools) de Witral por área. Casi todas aceptan `donde`
 (`local` por defecto, o un lugar definido en config).
 
-> **Referencia canónica:** `WITRAL_PARA_CLAUDE.md` (raíz de `Proyectos\`) es el
-> documento único y detallado. Este archivo es el índice rápido; si algo difiere,
+> **Referencia canónica:** `WITRAL_PARA_CLAUDE.md` en la raíz de ESTE repo es el
+> documento único y detallado (una copia fuera del repo es solo un aviso). Este archivo es el índice rápido; si algo difiere,
 > manda `WITRAL_PARA_CLAUDE.md`. El número exacto de tools se ve con `tool_search`,
 > no acá.
 

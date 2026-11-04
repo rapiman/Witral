@@ -24,8 +24,43 @@ _EXCLUIR = {
     # (p. ej. .venv con miles de .pyc). Se podan como .git.
     ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
     ".ruff_cache", "dist", ".idea", ".vscode",
+    # Ronda 21: salida generada de frameworks web. Un buscar_contenido sobre
+    # una app Next.js entró en .next y devolvió 1,9 MB de JS minificado.
+    ".next", ".nuxt", ".turbo", ".angular", "coverage",
 }
+# Archivos que nunca aportan a una búsqueda de texto (una sola línea de cientos
+# de KB). Se descartan aunque un 'incluir' amplio los alcance.
+_EXCLUIR_ARCHIVOS = {"*.min.js", "*.min.css", "*.map", "*.lock"}
 _INCLUIR_DEFAULT = ["*.kt", "*.java", "*.xml", "*.kts", "*.gradle"]
+
+# Una línea encontrada se muestra hasta este largo: más allá es casi siempre
+# código minificado o datos, y una sola línea así llenaba la respuesta.
+_MAX_LARGO_LINEA = 300
+
+# Tope de tiempo de un recorrido local. Con las tools en hilos la búsqueda ya no
+# congela al servidor, pero el cliente MCP igual corta la llamada a los ~60 s:
+# mejor devolver lo encontrado hasta ahí y decir que se cortó.
+_TOPE_SEGUNDOS = 40
+
+
+def _patrones(excluir: str | list[str] | None) -> list[str]:
+    """Globs extra a excluir, separados por espacio (o ya en lista)."""
+    if not excluir:
+        return []
+    if isinstance(excluir, str):
+        return excluir.split()
+    return list(excluir)
+
+
+def _excluido(nombre: str, patrones) -> bool:
+    """True si 'nombre' calza con algún glob. '.*' descarta todo lo oculto."""
+    return any(fnmatch(nombre, p) for p in patrones)
+
+
+def _recortar(linea: str) -> str:
+    if len(linea) <= _MAX_LARGO_LINEA:
+        return linea
+    return linea[:_MAX_LARGO_LINEA] + f" …[+{len(linea) - _MAX_LARGO_LINEA} chars]"
 
 # Tope por defecto de coincidencias para buscar_contenido: una búsqueda amplia
 # (ej. un identificador común) devolvía un muro. Se puede subir/bajar por llamada.
@@ -53,30 +88,48 @@ def _regex_o_glob(patron: str):
             f"tipo '*.apk' también se acepta y se interpreta como glob.")
 
 
-def buscar_nombre(lugar: Lugar, proyecto: str, patron: str) -> str:
+def buscar_nombre(lugar: Lugar, proyecto: str, patron: str,
+                  excluir: str | list[str] | None = None) -> str:
     """
     Busca por NOMBRE de archivo. Acepta REGEX; si el patrón no compila como
     regex pero parece un glob (ej. '*.apk'), se interpreta como glob.
+    'excluir': globs extra (carpetas o archivos) que no se recorren, además de
+    los de siempre. '.*' descarta todo lo oculto.
     """
     es_glob, rx, nota = _regex_o_glob(patron)
     if rx is None and not es_glob:
         return nota  # regex inválida y no es glob: mensaje de error
+    extra = _patrones(excluir)
+    dirs_fuera = list(_EXCLUIR) + extra
     if lugar.es_local:
+        import time
         base = normalizar(lugar.raiz, proyecto)
         out = []
+        limite = time.monotonic() + _TOPE_SEGUNDOS
+        cortado = False
         # os.walk con poda IN-PLACE de dirs excluidos: no se DESCIENDE en
         # build/.gradle/.git/entornos (antes rglob recorría todo y filtraba
         # después -> se colgaba en proyectos Android).
         for raiz, dirs, archivos in os.walk(base):
-            dirs[:] = [d for d in dirs if d not in _EXCLUIR]
+            if time.monotonic() > limite:
+                cortado = True
+                break
+            dirs[:] = [d for d in dirs if not _excluido(d, dirs_fuera)]
             for nombre in archivos:
+                if extra and _excluido(nombre, extra):
+                    continue
                 hit = fnmatch(nombre, patron) if es_glob else rx.search(nombre)
                 if hit:
                     out.append(os.path.relpath(os.path.join(raiz, nombre), base))
         cuerpo = "\n".join(sorted(out)) if out else "(sin coincidencias)"
+        if cortado:
+            cuerpo += (f"\n... [búsqueda cortada a los {_TOPE_SEGUNDOS} s: el árbol es "
+                       f"muy grande. Acotar 'objetivo' o descartar carpetas con "
+                       f"'excluir'.]")
         return nota + cuerpo
     # remoto: glob -> find -name; regex -> find | grep -E.
-    excl = " ".join(f"-not -path '*/{e}/*'" for e in _EXCLUIR)
+    excl = " ".join(f"-not -path {T.comillas('*/' + e + '/*')}" for e in dirs_fuera)
+    excl += "".join(f" -not -name {T.comillas(e)}" for e in extra)
     if es_glob:
         cmd = (f"cd {T.comillas(proyecto)} && "
                f"find . -type f {excl} -name {T.comillas(patron)}")
@@ -90,7 +143,8 @@ def buscar_nombre(lugar: Lugar, proyecto: str, patron: str) -> str:
 def buscar_contenido(lugar: Lugar, objetivo: str, patron: str,
                      incluir: list[str] | None = None,
                      antes: int = 0, despues: int = 0,
-                     max_resultados: int = _MAX_RESULTADOS_DEFAULT) -> str:
+                     max_resultados: int = _MAX_RESULTADOS_DEFAULT,
+                     excluir: str | list[str] | None = None) -> str:
     """
     grep de contenido (regex) en un ARCHIVO o una CARPETA/proyecto.
     Si 'objetivo' es un archivo, busca solo ahí. Si es carpeta, recorre recursivo
@@ -103,11 +157,20 @@ def buscar_contenido(lugar: Lugar, objetivo: str, patron: str,
 
     'max_resultados': tope de coincidencias (por defecto 200); al alcanzarlo corta
     y avisa, para que una búsqueda amplia no devuelva un muro. 0 = sin tope.
+
+    'excluir': globs extra (carpetas o archivos) que no se recorren, además de
+    los de siempre (build, .git, node_modules, .next, *.min.js…). '.*' descarta
+    todo lo oculto. Cada línea encontrada se recorta a _MAX_LARGO_LINEA chars, y
+    en local el recorrido se corta a los _TOPE_SEGUNDOS con lo hallado.
     """
+    import time
     incluir = incluir or _INCLUIR_DEFAULT
     antes = max(0, antes)
     despues = max(0, despues)
     tope = max_resultados if max_resultados and max_resultados > 0 else 0
+    extra = _patrones(excluir)
+    dirs_fuera = list(_EXCLUIR) + extra
+    archivos_fuera = list(_EXCLUIR_ARCHIVOS) + extra
     if lugar.es_local:
         base = normalizar(lugar.raiz, objetivo)
         try:
@@ -115,7 +178,8 @@ def buscar_contenido(lugar: Lugar, objetivo: str, patron: str,
         except re.error as e:
             return f"error: '{patron}' no es una regex válida ({e})."
         out: list[str] = []
-        estado = {"n": 0, "trunc": False}
+        estado = {"n": 0, "trunc": False, "tiempo": False}
+        limite = time.monotonic() + _TOPE_SEGUNDOS
 
         def buscar_en(p, etiqueta):
             if estado["trunc"]:
@@ -133,7 +197,7 @@ def buscar_contenido(lugar: Lugar, objetivo: str, patron: str,
                     if tope and estado["n"] >= tope:
                         estado["trunc"] = True
                         return
-                    out.append(f"{etiqueta}:{i + 1}: {lineas[i].strip()}")
+                    out.append(f"{etiqueta}:{i + 1}: {_recortar(lineas[i].strip())}")
                     estado["n"] += 1
                 return
             # Con contexto: unir en rangos contiguos (fusiona solapes) y emitir
@@ -158,7 +222,7 @@ def buscar_contenido(lugar: Lugar, objetivo: str, patron: str,
                     out.append("--")
                 for j in range(a, b + 1):
                     sep = ":" if j in mset else "-"
-                    out.append(f"{etiqueta}{sep}{j + 1}{sep} {lineas[j].rstrip()}")
+                    out.append(f"{etiqueta}{sep}{j + 1}{sep} {_recortar(lineas[j].rstrip())}")
                 estado["n"] += sum(1 for j in range(a, b + 1) if j in mset)
 
         if base.is_file():
@@ -168,9 +232,14 @@ def buscar_contenido(lugar: Lugar, objetivo: str, patron: str,
             # os.walk con poda IN-PLACE de dirs excluidos, filtrando por 'incluir'.
             from pathlib import Path
             for raiz, dirs, archivos in os.walk(base):
-                dirs[:] = [d for d in dirs if d not in _EXCLUIR]
+                if time.monotonic() > limite:
+                    estado["tiempo"] = True
+                    break
+                dirs[:] = [d for d in dirs if not _excluido(d, dirs_fuera)]
                 for nombre in archivos:
                     if not any(fnmatch(nombre, g) for g in incluir):
+                        continue
+                    if _excluido(nombre, archivos_fuera):
                         continue
                     p = Path(raiz) / nombre
                     buscar_en(p, p.relative_to(base))
@@ -178,14 +247,17 @@ def buscar_contenido(lugar: Lugar, objetivo: str, patron: str,
                         break
                 if estado["trunc"]:
                     break
+        aviso_tiempo = (f"\n... [búsqueda cortada a los {_TOPE_SEGUNDOS} s: el árbol "
+                        f"es muy grande. Acotar 'objetivo' o descartar carpetas con "
+                        f"'excluir' (p. ej. '.*').]") if estado["tiempo"] else ""
         if not out:
-            return "(sin coincidencias)"
+            return "(sin coincidencias)" + aviso_tiempo
         cuerpo = "\n".join(out)
         if estado["trunc"]:
             cuerpo += (f"\n... [tope de {tope} coincidencias alcanzado; hay más. "
                        f"Afinar el patrón (p. ej. límites de palabra \\b) o subir "
                        f"max_resultados.]")
-        return cuerpo
+        return cuerpo + aviso_tiempo
     # remoto: si es archivo, grep directo; si es carpeta, grep -rn con --include.
     ctx = ""
     if antes:
@@ -198,9 +270,11 @@ def buscar_contenido(lugar: Lugar, objetivo: str, patron: str,
         cmd = f"grep -nE{ctx} {T.comillas(patron)} {T.comillas(objetivo)}"
     else:
         incl = " ".join(f"--include={T.comillas(g)}" for g in incluir)
-        excl = " ".join(f"--exclude-dir={T.comillas(e)}" for e in _EXCLUIR)
+        excl = " ".join(f"--exclude-dir={T.comillas(e)}" for e in dirs_fuera)
+        excl += "".join(f" --exclude={T.comillas(e)}" for e in archivos_fuera)
         cmd = (f"cd {T.comillas(objetivo)} && "
-               f"grep -rnE{ctx} {incl} {excl} {T.comillas(patron)} .")
+               f"grep -rnE{ctx} {incl} {excl} {T.comillas(patron)} . "
+               f"| cut -c1-{_MAX_LARGO_LINEA + 200}")
     # Cap de salida: presupuesto de líneas según el contexto pedido.
     presupuesto = tope * (2 + antes + despues) if tope else 0
     if presupuesto:

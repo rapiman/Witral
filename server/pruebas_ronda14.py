@@ -68,8 +68,14 @@ cmd, nota = S._envolver_shell(win, r'findstr "a\|b" x.log', "auto")
 ok(cmd.startswith("powershell -NoProfile"), "auto+hostil => PowerShell")
 ok("PowerShell por" in nota, "auto+hostil => la nota dice por qué")
 cod = cmd.rsplit(" ", 1)[1]
-ok(base64.b64decode(cod).decode("utf-16-le") == r'findstr "a\|b" x.log',
-   "el comando viaja intacto en -EncodedCommand")
+# Ronda 21: por defecto se antepone el silenciado del progreso; el comando
+# sigue viajando intacto detrás. Con progreso=True viaja exactamente igual.
+ok(base64.b64decode(cod).decode("utf-16-le") ==
+   "$ProgressPreference = 'SilentlyContinue'\n" + r'findstr "a\|b" x.log',
+   "el comando viaja intacto en -EncodedCommand (con progreso silenciado)")
+cmd, _ = S._envolver_shell(win, r'findstr "a\|b" x.log', "auto", progreso=True)
+ok(base64.b64decode(cmd.rsplit(" ", 1)[1]).decode("utf-16-le") ==
+   r'findstr "a\|b" x.log', "progreso=True => el comando viaja tal cual")
 
 cmd, nota = S._envolver_shell(win, "git status", "auto")
 ok(cmd == "git status" and nota == "", "auto+benigno => cmd tal cual, sin nota")

@@ -7,6 +7,54 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [No publicado]
 
+### Ronda 22 — reglas que impone la tool, y el documento que se contradecía
+
+Feedback de una sesión de trabajo contra un servidor remoto. De cuatro
+fricciones, tres ya tenían solución: no se usó porque la guía y la descripción
+de `run` decían cosas opuestas a lo que hace el código.
+
+**Cambiado**
+- `run` sin confirmación para comandos de solo lectura ahora acepta tuberías
+  (`grep x a.log | head`) cuando todos los tramos son de lectura. El análisis
+  respeta comillas, así que un `|` o `>` entre comillas ya no descalifica
+  (`grep 'a\|b'`). Las comillas se leen como las lee el shell del lugar: en cmd
+  la simple no agrupa y `^` descalifica; en unix un `\` fuera de comillas
+  descalifica. Ante la duda, pide confirmación.
+- `md5sum`, `sha1sum` y `sha256sum` entran a la lista de lectura.
+- `git_commit` y `git_publicar` exigen identidad LOCAL en el repo (`user.name`
+  y `user.email` en su `.git/config`). Sin ella no commitean (`git_publicar`
+  corta antes del add) y piden `git_identidad`. Antes git firmaba en silencio
+  con la identidad global de la máquina. La salida del commit muestra
+  `Firma: Nombre <email>`.
+
+**Corregido**
+- `git branch -D rama` (y `-m`, `-f`, crear rama) corría sin confirmación porque
+  la lista aceptaba `git branch` por prefijo. Ahora solo pasan las formas que
+  listan: sin argumentos, `-a`, `-r`, `-v`, `-vv`, `--show-current`, `--list`.
+- `env <comando>` ejecutaba el comando sin confirmación. Ahora solo pasa `env`
+  sin argumentos.
+- `git diff|log|show --output=archivo` escribía un archivo sin confirmación.
+- La descripción de `run` decía "SIEMPRE requiere confirmado=True", contra lo
+  que hace el código desde antes: es lo que ve el modelo al llamar la tool, y lo
+  llevaba a mandar `confirmado=True` en cada lectura.
+
+**Añadido**
+- `instalar_witral.ps1 -HookAtribucion`: activa `hooks/commit-msg` para todos
+  los repos de la máquina (`core.hooksPath` global). El hook existía pero su
+  instalación solo estaba explicada en un comentario del propio archivo.
+  `INSTALL.md`, sección 10.
+
+**Documentación**
+- Guía: unificado cuándo `run` pide confirmación (tres lugares decían
+  "siempre"). Recetario: la ruta sandbox ↔ lugar por la máquina del usuario
+  vale desde decenas de KB y en los dos sentidos; fuera la entrada que
+  recomendaba `subir_b64` en trozos de 100-200 KB. Entradas nuevas: editar en
+  remoto con `editar_literal`/`editar_linea` y no con `sed -i`; `git_fetch`
+  antes de editar un repo que se trabaja desde más de una máquina.
+
+**Pruebas**
+- `server/pruebas_ronda22.py` (la parte de identidad crea un repo git temporal).
+
 ### Ronda 21 — llamadas en paralelo, búsqueda acotada, logcat filtrado y descompilar
 
 Feedback de una jornada con un POS, una nube de terceros y un servidor propio.

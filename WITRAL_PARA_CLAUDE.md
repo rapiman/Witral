@@ -64,7 +64,7 @@ local o remoto. Un Windows remoto por SSH usaria `taskkill`; un Linux local usar
   de base64: el puente para traer binarios o contenido grande desde afuera (p. ej. el
   sandbox de analisis de Claude). Con `anexar_trozo=True` se sube por trozos.
   **ALCANCE REAL: cientos de KB.** Varios MB son decenas de llamadas y NO es el camino: ver
-  "Traer un archivo GRANDE desde el sandbox de Claude" en la seccion 5.
+  "Mover un archivo entre el sandbox de Claude y un lugar" en la seccion 5.
 - `anexar(archivo, contenido, donde)` — agrega texto al final sin reescribir todo.
 - `convertir_eol(archivo, a, donde)` — convierte el fin de linea del archivo entero a `lf` o
   `crlf`. Para pasar archivos clonados en Windows (CRLF) a LF, o limpiar saltos mezclados.
@@ -175,15 +175,32 @@ con ellos agrega uno), `git_identidad(repo, identidad)` (fija el autor de los co
 identidad nombrada en config; no toca remoto ni credenciales).
 Destructivo: `git_reset_hard` (confirmacion reforzada).
 
+**Reglas que impone la tool (ronda 22), no la memoria del modelo:**
+- IDENTIDAD: `git_commit` y `git_publicar` exigen identidad LOCAL en el repo (`user.name` y
+  `user.email` en su `.git/config`). Si falta, NO commitean (publicar corta antes del add)
+  y piden `git_identidad`: asi nunca se firma con la identidad global de la maquina sin
+  darse cuenta. La salida del commit dice `Firma: Nombre <email>`.
+- ATRIBUCION: las dos quitan del mensaje las lineas de atribucion a Claude y avisan cuales.
+  Un `git commit` lanzado por `run` NO pasa por ahi: eso solo lo cubre el hook
+  `hooks/commit-msg` del repo, si esta instalado en la maquina (INSTALL.md, seccion 10).
+  Preferir siempre `git_commit`/`git_publicar` a `git commit` por `run`.
+
 **Flujo de commit:** lo normal es `git_publicar(repo, mensaje, confirmado=True)` en una sola
 llamada. Si se quiere a mano: `git_status` -> `git_add` -> `git_diff` -> `git_commit` -> `git_push`.
 
 ### Ejecucion y sistema (segun el SO del lugar)
 - `run(comando, donde, confirmado, max_salida, shell, segundos)` — comando arbitrario en un
   lugar. Escotilla general; pide `confirmado=True` SALVO que sea claramente de SOLO LECTURA
-  en un lugar no sensible (allowlist: `git status/log/diff/show/branch`, `ls`, `dir`, `cat`,
-  `findstr`, `grep`, `head`, `tail`, etc., encadenados solo con `&&`/`;`, sin redirecciones/
-  pipes/background) — ahi corre sin confirmacion. El cwd es la RAIZ del lugar (rutas
+  en un lugar no sensible (allowlist: `git status/log/diff/show`, `ls`, `dir`, `cat`,
+  `findstr`, `grep`, `head`, `tail`, `wc`, `md5sum`, `sha256sum`, etc., encadenados con
+  `&&`/`;` o en TUBERIA `|` si todos los tramos son de lectura; sin redirecciones, `$( )`
+  ni background) — ahi corre sin confirmacion, asi que NO hay que pasar `confirmado=True`
+  de entrada: se manda sin el, y si Witral lo pide es porque no pudo garantizar lectura.
+  Ronda 22: `git branch` pasa solo en sus formas que listan (sin argumentos, `-a`, `-r`,
+  `-v`, `-vv`, `--show-current`, `--list`); `env` solo sin argumentos; `git ... --output=`
+  pide confirmacion (escribe un archivo). Un `|` o `>` entre comillas ya no descalifica
+  (`grep 'a\|b'`); las comillas se leen como el shell del lugar (en cmd la simple NO
+  agrupa). El cwd es la RAIZ del lugar (rutas
   relativas predecibles). `max_salida` trunca la salida con aviso. Preferir las tools
   tipadas cuando existan.
   **`segundos`** (por defecto y tope 45, ronda 14): TOPE PROPIO de Witral, puesto por debajo
@@ -551,7 +568,7 @@ app **debuggable** (en release no hay acceso).
 | Ver/resolver conflictos de merge             | `git_conflictos` / `git_resolver`     |
 | Compilar Android en local Windows            | `gradle_build` -> `run_esperar(id)`   |
 | Consultar una base (cualquier motor)         | `sql(donde, comando)`                 |
-| Comando arbitrario (ultimo recurso)          | `run` (siempre confirmado)            |
+| Comando arbitrario (ultimo recurso)          | `run` (confirmado salvo solo lectura) |
 | Ver por que fallo un build                   | `gradle_errores(job_id)`              |
 | Leer el codigo de un APK/JAR ajeno           | `descompilar` -> `run_esperar(id)`    |
 | Logcat de una sola app / filtrado fino       | `adb_logcat(filtro="package:… -tag:…")` |
@@ -565,7 +582,9 @@ app **debuggable** (en release no hay acceso).
 | Ver el indice de un archivo largo            | `leer(archivo, esquema=True)`         |
 | Leer varios archivos remotos de una          | `leer_varios("a.php b.php")`          |
 | Saber si el build tiene errores de tipos     | `verificar_tipos(proyecto, donde)`    |
-| Llevar un archivo de MB al lugar remoto      | puente -> maquina -> `copiar` (seccion 5) |
+| Llevar un archivo del sandbox al lugar remoto| puente -> maquina -> `copiar` (seccion 5) |
+| Traer un archivo entero del remoto al sandbox| `copiar` -> maquina -> puente (seccion 5) |
+| Editar un archivo en un lugar remoto         | `editar_literal`/`editar_linea` con `donde` |
 | Saber que build esta instalada en el POS     | `adb_estado_app(serial, paquete)`     |
 | Instalar sobre una version mas nueva         | `adb_install(..., permitir_downgrade=True)` |
 | Traer la base de una app del dispositivo     | `adb_pull(..., paquete=...)` -> `sqlite` |
@@ -665,10 +684,14 @@ Reglas practicas destiladas del uso real. Leer antes de improvisar.
 - ATENCION en Windows: `timeout /t` NO sirve dentro de un job (no soporta stdin redirigido);
   para esperas usar `powershell -NoProfile -Command "Start-Sleep N"`.
 
-**Traer un archivo GRANDE desde el sandbox de Claude a un lugar (MB, no KB).**
-- NO SIRVE: `subir_b64` por trozos. Un archivo de 3 MB son ~4 MB de base64 y decenas de
-  llamadas; en la practica termina en "mejor mando un extracto", y el archivo completo no
-  llega nunca por una limitacion de transporte y no por una decision.
+**Mover un archivo entre el sandbox de Claude y un lugar (desde unas decenas de KB).**
+- NO SIRVE: `subir_b64` por trozos. Todo el base64 pasa por la respuesta del modelo: en la
+  practica (2026-11) hubo que partir en trozos de ~14 KB, una respuesta se corto y un
+  archivo de 40 KB fue inviable. Con MB directamente no llega nunca. El limite es del
+  transporte, no de Witral. `subir_b64` queda para lo chico (pocos KB) o binarios minimos.
+- NO HACE FALTA: usar GitHub de intermediario ni abrir nada en el servidor. El punto de
+  intercambio que ambos lados leen ya existe: la maquina del usuario. Sirve igual con
+  repos privados.
 - CAMINO CORRECTO, en dos tramos, ninguno de los cuales tiene ese tope:
   1. **Sandbox -> maquina del usuario**: el puente de dispositivos escribe el archivo en una
      carpeta conectada (`device_commit_files` con el uuid que devuelve el envio del archivo).
@@ -676,13 +699,27 @@ Reglas practicas destiladas del uso real. Leer antes de improvisar.
   2. **Maquina del usuario -> lugar remoto**: `copiar(origen="local:ruta",
      destino="wedwed:/ruta")`, que va por SFTP y mueve MB sin problema.
 - Si el destino final era la maquina local, el tramo 1 ya es todo el camino.
+- CAMINO INVERSO (lugar remoto -> sandbox, p. ej. comparar un `.js` entero del servidor con
+  la copia del sandbox): `copiar(origen="wedwed:/ruta", destino="local:ruta")` y despues
+  `device_stage_files` sobre esa ruta local. `leer` es para mirar tramos, no para traer
+  el archivo entero. Si solo hay que saber SI difieren: `md5sum` en cada lado.
+- POR QUE Witral no lee el sandbox directo: el sandbox corre en la nube de Claude y Witral
+  en la maquina del usuario; el sandbox no acepta conexiones entrantes. Lo unico que los
+  une es el puente de dispositivos, y ese solo mueve archivos de carpetas conectadas.
+- Texto chico (un parche, un archivo de pocos KB) -> `escribir`, sin base64.
 
-**Traer datos DESDE el sandbox de analisis de Claude a un lugar.**
-- NO SE PUEDE: puente directo. El sandbox corre del lado de Claude y Witral en la maquina
-  del usuario; no se ven entre si — todo pasa por el chat si o si.
-- ALTERNATIVA: texto chico -> `escribir`. Binarios o contenido grande -> `subir_b64`
-  (base64; con `anexar_trozo=True` en trozos de ~100-200 KB de base64 por llamada).
-  Entre lugares -> `copiar` (SFTP). Del lugar hacia el chat -> `leer` con rango o `cola`.
+**Editar un archivo en un lugar REMOTO.**
+- NO CONVIENE: `sed -i` por `run`. Es fragil con espacios dobles y caracteres especiales,
+  no avisa si no encontro nada, y no deja respaldo.
+- ALTERNATIVA: `editar_literal(..., donde="wedwed")` o `editar_linea(..., donde="wedwed")`.
+  Funcionan igual que en local: falla si el texto no esta o esta repetido, y el respaldo
+  queda en `~/.witral/bak/` del lugar. Con `verificar=True`, chequeo de sintaxis EN el
+  servidor en el mismo viaje.
+
+**Antes de editar un repo que se trabaja desde mas de una maquina.**
+- `git_fetch` + `git_status` ANTES de la primera edicion. Si dice `behind`, `git_pull`
+  primero. Editar sobre una copia atrasada termina en un push rechazado y en rehacer el
+  trabajo sobre la version nueva (paso en la ronda 22, con la guia misma).
 
 **Archivos grandes (logs, TSV de resultados, dumps).**
 - NO CONVIENE: `leer` sin rango (la autodefensa lo corta igual, pero gasta contexto).
@@ -812,7 +849,9 @@ Reglas practicas destiladas del uso real. Leer antes de improvisar.
   como timeout limpio y accionable, no como una llamada que se muere sin decir nada.
 
 **Siempre.**
-- `run`/`run_async` piden `confirmado=True`: proponer el comando y esperar la confirmacion explicita.
+- `run` pide `confirmado=True` salvo comando de solo lectura en lugar no sensible (ver
+  seccion 2); `run_async` lo pide siempre. Cuando lo piden: proponer el comando y esperar
+  la confirmacion explicita.
 - El cwd de `run`/`run_async` es la raiz del lugar: usar rutas relativas a ella.
 - Editar codigo con `editar_literal`/`editar_linea` + `verificar=True` (chequeo de
   sintaxis en el mismo viaje); los backups quedan en `.witral/bak/`.
@@ -833,7 +872,8 @@ Reglas practicas destiladas del uso real. Leer antes de improvisar.
   **papelera** (`.witral/papelera/`) sigue creciendo con el uso: vaciarla de vez en cuando
   con `vaciar_papelera`.
 - **Confirmaciones**: las acciones destructivas o de proposito general (`borrar`, `vaciar_papelera`,
-  `run`, `matar_proceso`, `servicio` no-status, `git_push`, `psql_aplicar`) piden `confirmado=True`.
+  `run` que no sea de solo lectura, `matar_proceso`, `servicio` no-status, `git_push`,
+  `psql_aplicar`) piden `confirmado=True`.
 - **Filesystem como respaldo**: mientras Witral siga en desarrollo y autoeditandose, conviene
   mantener el conector Filesystem disponible como red de seguridad, por si un bug impide que
   Witral arranque y haya que editar su codigo desde afuera.

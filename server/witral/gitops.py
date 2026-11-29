@@ -98,8 +98,40 @@ def _sin_atribucion(mensaje: str) -> tuple[str, list[str]]:
     return limpio, quitadas
 
 
+def identidad_local(lugar: Lugar, repo: str) -> tuple[str, str]:
+    """
+    (nombre, email) definidos EN EL REPO (`git config --local`), o "" en lo
+    que falte. No mira la config global ni la del sistema: esa es justamente
+    la que no se quiere usar sin darse cuenta.
+    """
+    n = _git(lugar, repo, ["config", "--local", "user.name"])
+    e = _git(lugar, repo, ["config", "--local", "user.email"])
+    return (n.salida.strip() if n.ok else "", e.salida.strip() if e.ok else "")
+
+
+def exigir_identidad(lugar: Lugar, repo: str) -> tuple[str, str]:
+    """
+    Devuelve (firma, error). Si el repo tiene identidad local completa, firma es
+    "Nombre <email>" y error "". Si no, firma es "" y error explica cómo fijarla.
+
+    Sin identidad local git no falla: firma con la global de la máquina, que
+    puede ser la de otro contexto (la del trabajo en un repo personal). Por eso
+    acá se corta en vez de dejar que git elija.
+    """
+    nombre, email = identidad_local(lugar, repo)
+    if nombre and email:
+        return f"{nombre} <{email}>", ""
+    falta = " y ".join(x for x, v in (("user.name", nombre), ("user.email", email))
+                       if not v)
+    return "", (
+        f"El repo '{repo}' ({lugar.nombre}) no tiene identidad LOCAL: falta "
+        f"{falta}. No se commitea para no firmar con la identidad global de la "
+        f"máquina. Fijarla con git_identidad(repo, identidad) y reintentar."
+    )
+
+
 def commit(lugar: Lugar, repo: str, mensaje: str = "", todos: bool = False,
-           merge: bool = False) -> T.Resultado:
+           merge: bool = False, firma: str = "") -> T.Resultado:
     """
     git commit. Con 'mensaje' usa -m. Con 'merge'=True y SIN mensaje, sella un
     merge en curso usando el mensaje automático que git ya preparó (--no-edit,
@@ -107,13 +139,21 @@ def commit(lugar: Lugar, repo: str, mensaje: str = "", todos: bool = False,
 
     El mensaje se limpia de atribuciones a Claude antes de commitear, y si había
     alguna se avisa en la salida.
+
+    Exige identidad LOCAL en el repo (ver exigir_identidad) y la muestra en la
+    salida. 'firma': la identidad ya verificada por quien llama (publicar), para
+    no consultarla dos veces.
     """
-    aviso = ""
+    if not firma:
+        firma, falta = exigir_identidad(lugar, repo)
+        if falta:
+            return T.Resultado(1, "", falta)
+    aviso = f"[witral] Firma: {firma}\n"
     if mensaje:
         mensaje, quitadas = _sin_atribucion(mensaje)
         if quitadas:
-            aviso = ("[witral] Se quitaron del mensaje estas lineas de atribucion:\n"
-                     + "\n".join("  - " + q for q in quitadas) + "\n")
+            aviso += ("[witral] Se quitaron del mensaje estas lineas de atribucion:\n"
+                      + "\n".join("  - " + q for q in quitadas) + "\n")
         if not mensaje:
             return T.Resultado(1, "", "El mensaje quedo vacio despues de sacar la "
                                       "atribucion. Hay que escribir un mensaje real.")
@@ -127,9 +167,7 @@ def commit(lugar: Lugar, repo: str, mensaje: str = "", todos: bool = False,
     if todos:
         args.insert(1, "-a")
     r = _git(lugar, repo, args)
-    if aviso:
-        r = T.Resultado(r.codigo, aviso + (r.salida or ""), r.error)
-    return r
+    return T.Resultado(r.codigo, aviso + (r.salida or ""), r.error)
 
 
 def push(lugar: Lugar, repo: str, forzar: bool = False) -> T.Resultado:
@@ -185,6 +223,12 @@ def publicar(lugar: Lugar, repo: str, mensaje: str, rutas: list[str] | None = No
         return f"Nada para commitear en {repo} ({lugar.nombre}). Estado:\n{cuerpo_st}"
     partes.append(f"[1/5 status]\n{cuerpo_st}")
 
+    # Identidad: se verifica ANTES del add, para no dejar el índice a medio
+    # armar si el repo no tiene con quién firmar.
+    firma, falta = exigir_identidad(lugar, repo)
+    if falta:
+        return "\n\n".join(partes) + f"\n\n[identidad] error: {falta}"
+
     # Aviso de polizones: archivos NUEVOS (untracked) que el add va a llevar.
     # Solo aplica cuando se agrega todo ('.'), no con rutas explícitas.
     nuevos = untracked(lugar, repo) if "." in rutas else []
@@ -203,7 +247,7 @@ def publicar(lugar: Lugar, repo: str, mensaje: str, rutas: list[str] | None = No
     partes.append(f"[3/5 diff staged]\n{(d.salida or '(sin cambios)').strip()}")
 
     # 4. Commit.
-    c = commit(lugar, repo, mensaje)
+    c = commit(lugar, repo, mensaje, firma=firma)
     if not c.ok:
         return "\n\n".join(partes) + f"\n\n[4/5 commit] error: {c.error or c.salida}"
     partes.append(f"[4/5 commit]\n{(c.salida or '').strip()}")

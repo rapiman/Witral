@@ -18,6 +18,10 @@
 #    -Url     remoto git del proyecto.
 #    -Nombre  nombre para los commits (opcional).
 #    -Email   email para los commits (opcional).
+#    -HookAtribucion  activa el hook commit-msg del repo para TODOS los repos de
+#             la maquina (git config --global core.hooksPath). Quita de cada
+#             commit las lineas de atribucion a Claude. Opcional: con esto git
+#             deja de ejecutar los hooks de .git/hooks de cada repo.
 #
 #  Nota de estilo: este archivo es ASCII puro, con fin de linea CRLF y SIN
 #  here-strings (@'...'@). Windows PowerShell 5.1 no reconoce los here-strings
@@ -30,7 +34,8 @@ param(
   [string]$Raiz   = '',
   [string]$Url    = 'https://github.com/rapiman/Witral.git',
   [string]$Nombre = '',
-  [string]$Email  = ''
+  [string]$Email  = '',
+  [switch]$HookAtribucion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -189,6 +194,24 @@ try {
   # Si el script corre elevado, los archivos quedan del grupo Administradores y
   # git despues se queja de "dubious ownership" al usarlos sin elevar.
   git config --global --add safe.directory ($Repo -replace '\\', '/') 2>$null | Out-Null
+
+  # Hook commit-msg (solo si se pidio): es global, afecta a todos los repos.
+  $hooks = ((Join-Path $Repo 'hooks') -replace '\\', '/')
+  $hooksActual = git config --global --get core.hooksPath
+  if ($HookAtribucion) {
+    if ($hooksActual -and ($hooksActual -ne $hooks)) {
+      Aviso "core.hooksPath global ya apunta a '$hooksActual': no se toca"
+    } else {
+      git config --global core.hooksPath $hooks
+      Ok "hook commit-msg activo para todos los repos -> $hooks"
+    }
+  } elseif ($hooksActual -eq $hooks) {
+    Ok 'hook commit-msg ya estaba activo'
+  } else {
+    Aviso 'hook commit-msg sin activar (opcional: repetir con -HookAtribucion; ver INSTALL.md, seccion 10)'
+  }
+  # git config --get devuelve 1 cuando la clave no existe: no es un error.
+  $global:LASTEXITCODE = 0
 
   Write-Host '  --- git status ---'
   git status --short --branch

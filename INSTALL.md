@@ -244,6 +244,37 @@ fuera del repo se congela y empieza a decir cosas que ya no son ciertas.
 
 ---
 
+## 10. Hook `commit-msg` (opcional): commits sin atribución a Claude
+
+`git_commit` y `git_publicar` ya quitan del mensaje las líneas de atribución a
+Claude (`Co-Authored-By: Claude…`, `Claude-Session:…`). Un `git commit` hecho por
+otro camino (con `run`, desde el IDE, a mano) no pasa por ahí. El hook
+`hooks/commit-msg` del repo cubre ese caso: corre en todo commit de la máquina.
+
+Se instala una vez por máquina, apuntando git a la carpeta `hooks` del repo:
+
+```bash
+git config --global core.hooksPath "<RUTA_DEL_REPO>/hooks"
+```
+
+En Windows, el instalador lo hace con `-HookAtribucion`:
+
+```powershell
+.\instalar_witral.ps1 -HookAtribucion
+```
+
+Para desactivarlo: `git config --global --unset core.hooksPath`.
+
+Dos cosas a saber antes de activarlo:
+
+- Es **global**: con `core.hooksPath` definido, git deja de ejecutar los hooks de
+  `.git/hooks` de cada repo de esa máquina. Si algún repo usa hooks propios
+  (husky, pre-commit), hay que definirle su `core.hooksPath` local, que gana
+  sobre el global.
+- En Linux/macOS el archivo debe ser ejecutable (`chmod +x hooks/commit-msg`).
+
+---
+
 ## Problemas frecuentes
 
 - **El servidor no aparece / "disconnected"**: revisa el log del cliente.

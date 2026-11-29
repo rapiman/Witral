@@ -784,43 +784,120 @@ def desplegar(origen: str, destino: str, servicio: str = "",
 # --- Ejecución de comandos (run) --------------------------------------------
 
 # Prefijos de comando claramente de SOLO LECTURA. Si TODO el comando se compone
-# de estos (encadenados solo con && o ;, sin redirecciones/pipes/sustitución/
-# background), `run` NO pide confirmación: ahorra una vuelta en vistazos como
-# `git status --porcelain && git log --oneline -3`.
+# de estos (encadenados con &&, || o ;, o en tubería con |, sin redirecciones/
+# sustitución/background), `run` NO pide confirmación: ahorra una vuelta en
+# vistazos como `git status --porcelain && git log --oneline -3` o
+# `grep error a.log | head`.
+# `git branch` y `env` NO van acá: se aceptan solo en sus formas que listan
+# (ver _segmento_lectura), porque `git branch -D x` borra y `env X=1 cmd` ejecuta.
 _RUN_LECTURA = (
-    "git status", "git log", "git diff", "git show", "git branch",
+    "git status", "git log", "git diff", "git show",
     "git remote -v", "git remote show", "git rev-parse", "git describe",
     "git config --get", "git config --list",
     "ls", "dir", "cat", "type", "findstr", "grep", "rg", "head", "tail",
     "wc", "echo", "pwd", "cd", "whoami", "hostname", "date", "where", "which",
-    "tree", "stat", "du", "df", "env", "printenv",
+    "tree", "stat", "du", "df", "printenv",
+    "md5sum", "sha1sum", "sha256sum",
 )
 
+# Únicas opciones con las que `git branch` solo LISTA. Cualquier otra forma
+# (-d/-D/-m/-c/-f, un nombre de rama, etc.) pide confirmación.
+_GIT_BRANCH_LISTA = frozenset((
+    "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
+    "--show-current", "--list", "-l",
+))
 
-def _es_solo_lectura(comando: str) -> bool:
+
+def _partir_lectura(c: str, windows: bool) -> list[str] | None:
+    """
+    Parte 'c' en segmentos por &&, ||, ; y | respetando comillas. Devuelve None
+    si aparece algo que impide garantizar solo lectura: redirección (`>`/`<`),
+    sustitución (`` ` ``/`$(`/`${`), `&` de fondo, comilla sin cerrar, o un
+    escape que cambie dónde empiezan/terminan las comillas.
+
+    Las comillas se leen como las lee el shell del lugar, y ante la duda se
+    asume lo MENOS protegido: en Windows (cmd) solo las dobles agrupan y no hay
+    escape con `\\`; el `^` (escape de cmd) y el `(` suelto (subexpresión de
+    PowerShell) descalifican. En unix agrupan simples y dobles, `\\` escapa
+    dentro de dobles, y un `\\` FUERA de comillas descalifica.
+    """
+    if windows and "^" in c:
+        return None
+    segs: list[str] = []
+    act: list[str] = []
+    q = ""
+    i, n = 0, len(c)
+    while i < n:
+        ch = c[i]
+        par = c[i:i + 2]
+        # Sustitución de comandos: se expande también dentro de comillas dobles.
+        if ch == "`" or par in ("$(", "${"):
+            return None
+        if q:
+            if ch == "\\" and q == '"' and not windows and i + 1 < n:
+                act.append(par)
+                i += 2
+                continue
+            if ch == q:
+                q = ""
+            act.append(ch)
+            i += 1
+            continue
+        if ch == '"' or (ch == "'" and not windows):
+            q = ch
+            act.append(ch)
+            i += 1
+            continue
+        if ch in "><":
+            return None
+        if ch == "\\" and not windows:
+            return None
+        if ch == "(" and windows:
+            return None
+        if ch == "&" and par != "&&":
+            return None
+        if ch in "&|;":
+            segs.append("".join(act))
+            act = []
+            i += 2 if par in ("&&", "||") else 1
+            continue
+        act.append(ch)
+        i += 1
+    if q:
+        return None
+    segs.append("".join(act))
+    return [s.strip() for s in segs if s.strip()]
+
+
+def _segmento_lectura(seg: str) -> bool:
+    """True si UN segmento (sin separadores) es claramente de solo lectura."""
+    low = seg.lower()
+    tokens = [t.strip("'\"") for t in low.split()]
+    if tokens == ["env"]:
+        return True
+    if tokens[:2] == ["git", "branch"]:
+        return all(t in _GIT_BRANCH_LISTA for t in tokens[2:])
+    if tokens[:1] == ["git"] and any(t.startswith("--ou") for t in tokens):
+        return False  # --output=archivo (o su abreviatura) ESCRIBE un archivo
+    return any(low == p or low.startswith(p + " ") for p in _RUN_LECTURA)
+
+
+def _es_solo_lectura(comando: str, windows: bool = False) -> bool:
     """
     True si 'comando' es claramente de solo lectura y seguro de correr sin
-    confirmación: cada segmento (separado por && o ;) arranca con un prefijo de
-    _RUN_LECTURA y no hay redirecciones (`>`/`<`), pipes (`|`), sustitución de
-    comandos (`` ` ``/`$(`) ni background (`&` suelto). Conservador a propósito.
+    confirmación: cada segmento (separado por &&, ||, ; o tubería |) es de
+    lectura según _segmento_lectura, y no hay redirecciones (`>`/`<`),
+    sustitución de comandos (`` ` ``/`$(`) ni background (`&` suelto) fuera de
+    comillas. 'windows' indica cómo lee las comillas el shell del lugar.
+    Conservador a propósito: lo que no se puede garantizar pide confirmación.
     """
     c = comando.strip()
     if not c or "\n" in c:
         return False
-    for p in (">", "<", "|", "`", "$(", "${"):
-        if p in c:
-            return False
-    if "&" in c.replace("&&", ""):  # permite '&&', rechaza '&' de fondo
-        return False
-    import re as _re
-    segmentos = [s.strip() for s in _re.split(r"&&|;", c) if s.strip()]
+    segmentos = _partir_lectura(c, windows)
     if not segmentos:
         return False
-    for seg in segmentos:
-        low = seg.lower()
-        if not any(low == p or low.startswith(p + " ") for p in _RUN_LECTURA):
-            return False
-    return True
+    return all(_segmento_lectura(s) for s in segmentos)
 
 
 def _a_powershell(comando: str, progreso: bool = False) -> str:
@@ -973,8 +1050,15 @@ def run(comando: str, donde: str = "local", confirmado: bool = False,
         progreso: bool = False) -> str:
     """
     Ejecuta un comando arbitrario en un lugar (local o remoto) y devuelve la
-    salida. SIEMPRE requiere confirmado=True: es una escotilla de propósito
-    general. Para operaciones comunes (archivos, git, procesos, servicios)
+    salida. Es una escotilla de propósito general: pide confirmado=True SALVO
+    que el comando sea claramente de SOLO LECTURA en un lugar no sensible —
+    ahí corre sin confirmación, así que NO hace falta pasar confirmado=True
+    de entrada. Cuenta como lectura: git status/log/diff/show, git branch en
+    sus formas que listan, ls, dir, cat, type, grep, findstr, rg, head, tail,
+    wc, stat, du, df, md5sum/sha256sum, etc., encadenados con && o ; o en
+    tubería con | (todos los tramos de lectura), sin redirecciones (> <),
+    sin $( ) ni `, sin & de fondo. Todo lo demás pide confirmación.
+    Para operaciones comunes (archivos, git, procesos, servicios)
     preferir las tools tipadas con eje 'donde', que son más seguras y claras.
     El directorio de trabajo es la RAÍZ del lugar (en local, Proyectos\\), así
     que las rutas relativas se resuelven contra ella. 'max_salida' acota los
@@ -1025,7 +1109,9 @@ def run(comando: str, donde: str = "local", confirmado: bool = False,
         return _aviso_sql_inline(cliente, comando)
     # Comando de SOLO LECTURA en un lugar no sensible: no se pide confirmación
     # (allowlist en _es_solo_lectura). Todo lo demás sigue pidiéndola.
-    if not confirmado and not (_es_solo_lectura(comando) and not lg.sensible):
+    solo_lectura = _es_solo_lectura(
+        comando, windows=bool(getattr(lg, "es_windows", False)))
+    if not confirmado and not (solo_lectura and not lg.sensible):
         extra = " (LUGAR SENSIBLE)" if lg.sensible else ""
         return (
             f"CONFIRMACIÓN REQUERIDA para ejecutar un comando en '{donde}'{extra}.\n"
@@ -1046,7 +1132,7 @@ def run(comando: str, donde: str = "local", confirmado: bool = False,
         # Red de atrás: cmd falló por SU sintaxis (no por el comando) y el
         # comando es de solo lectura => repetirlo en PowerShell es seguro.
         if (shell == "auto" and not nota and getattr(lg, "es_windows", False)
-                and _huele_a_fallo_de_cmd(r) and _es_solo_lectura(comando)):
+                and _huele_a_fallo_de_cmd(r) and solo_lectura):
             r = T.ejecutar(lg, _a_powershell(comando, progreso),
                            cwd=lg.raiz or None, timeout=tope)
             nota = ("[shell=auto: cmd falló por sintaxis/comando no reconocido; "
@@ -1563,6 +1649,12 @@ def git_commit(repo: str, mensaje: str = "", todos: bool = False,
     git commit -m. Con todos=True agrega -a. Para sellar un MERGE en curso sin
     escribir mensaje, usar merge=True (toma el mensaje automático de git con
     --no-edit). Si se da mensaje, se usa ese.
+
+    Exige que el repo tenga identidad LOCAL (user.name y user.email en su
+    propio .git/config): si falta, NO commitea y pide fijarla con
+    git_identidad, en vez de firmar con la identidad global de la máquina. La
+    salida empieza con "Firma: Nombre <email>". Del mensaje se quitan las
+    líneas de atribución a Claude (y se avisa cuáles).
     """
     lg, aviso = _resolver(donde)
     if aviso:
@@ -1605,6 +1697,8 @@ def git_publicar(repo: str, mensaje: str, donde: str = "local", rutas: str = "",
     solo commitea local (no push, no pide confirmado). 'forzar': push con
     --force-with-lease.
     Como publica al remoto, con empujar=True requiere confirmado=True.
+    Exige identidad LOCAL en el repo, igual que git_commit: sin ella corta
+    antes del add. El paso de commit muestra con qué identidad se firmó.
     """
     lg, aviso = _resolver(donde)
     if aviso:

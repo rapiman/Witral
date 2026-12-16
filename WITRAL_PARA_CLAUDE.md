@@ -396,6 +396,34 @@ decide que cliente nativo se invoca. Soportados: **postgres** (`psql`) y **sqlse
   argumento de `av.open` que av 19 elimino. En remoto el script se lleva a
   `~/.witral/transcribir.py` y corre con `python3` del lugar, que debe tener faster-whisper.
 
+### Descargas (ronda 23)
+- `bajar_youtube(url, formato, salida, calidad, resolucion, donde)` — baja el audio o el video
+  de UN enlace de YouTube con yt-dlp. Se lanza como TRABAJO y devuelve el id al instante:
+  seguirlo con `run_esperar(id, donde, hasta_patron="^LISTO |ERROR")`; la linea
+  `LISTO <ruta>` trae el archivo final.
+- `formato`: `original` (defecto: el audio tal como lo entrega YouTube, opus o m4a, SIN
+  recomprimir — la mejor calidad disponible), `mp3` (`calidad` en kbps, defecto 320), `wav`
+  (no mejora la calidad, queda comodo para editar) o `mp4` (video con audio; `resolucion` es
+  el alto MAXIMO en pixeles, sin ella la mejor disponible — sobre 1080p el video viene en
+  VP9/AV1, no en h264).
+- `salida`: carpeta de destino; por defecto `referencias` en la raiz del lugar (con otro
+  `donde` local, en la raiz de ese lugar). El archivo se llama `<titulo> [<id>].<ext>`.
+- Si el enlace trae una lista, baja SOLO ese video. Solo lugares locales. Solo YouTube.
+- Cada trabajo usa una carpeta propia de intermedios (`.witral/tmp/bajar-<x>`): se puede
+  pedir el mismo video en dos formatos a la vez sin que se pisen.
+- Instalacion: extra `descargas` del pyproject, desde `server/`:
+  `uv sync --extra descargas --inexact`. Para mp3/wav/mp4 hace falta ademas **ffmpeg** en la
+  maquina (Windows: `winget install Gyan.FFmpeg`); sin el solo funciona `original`. Witral lo
+  busca en el PATH y en las carpetas de winget.
+- **deno** (Windows: `winget install DenoLand.Deno`): el runtime de JavaScript con que yt-dlp
+  resuelve los desafios de YouTube. Sin el todavia baja, pero yt-dlp avisa que ese camino esta
+  en retirada y que pueden faltar formatos. Witral lo busca igual que a ffmpeg y, si esta, lo
+  pasa con `--js-runtimes`. Los scripts que deno ejecuta vienen en el paquete `yt-dlp-ejs`,
+  que entra con el extra (`yt-dlp[default]`): no se bajan de GitHub en cada corrida.
+- **Cuando deja de funcionar**: YouTube cambia seguido. Lo primero es actualizar yt-dlp y sus
+  scripts (`uv lock --upgrade-package yt-dlp --upgrade-package yt-dlp-ejs` y repetir el sync).
+  Los avisos de yt-dlp quedan en `err.log` del trabajo: mirarlos aunque la descarga termine.
+
 
 ### Android / ADB
 - `adb_devices(donde)` — lista dispositivos.
@@ -570,6 +598,7 @@ app **debuggable** (en release no hay acceso).
 | Consultar una base (cualquier motor)         | `sql(donde, comando)`                 |
 | Comando arbitrario (ultimo recurso)          | `run` (confirmado salvo solo lectura) |
 | Ver por que fallo un build                   | `gradle_errores(job_id)`              |
+| Bajar audio o video de YouTube (referencias) | `bajar_youtube(url, formato)`         |
 | Leer el codigo de un APK/JAR ajeno           | `descompilar` -> `run_esperar(id)`    |
 | Logcat de una sola app / filtrado fino       | `adb_logcat(filtro="package:… -tag:…")` |
 | Buscar sin entrar en carpetas ocultas        | `buscar_contenido(excluir=".*")`      |

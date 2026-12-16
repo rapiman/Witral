@@ -15,6 +15,15 @@ dependencies = [
 # se instala con `uv sync --extra audio --inexact` desde server/.
 # av<16: faster-whisper 1.2.1 llama av.open(metadata_errors=...), que av 19 ya no acepta.
 audio = ["faster-whisper", "av<16"]
+# Tool `bajar_youtube`. Se instala con `uv sync --extra descargas --inexact`.
+# yt-dlp se rompe cada tanto cuando YouTube cambia: actualizarlo con
+# `uv lock --upgrade-package yt-dlp` y repetir el sync. Para mp3, wav y mp4
+# hace falta además ffmpeg en la máquina (no es un paquete de Python).
+#
+# [default] trae yt-dlp-ejs: los scripts con que yt-dlp resuelve los desafíos
+# de JavaScript de YouTube usando deno. Sin ese paquete, yt-dlp pide bajarlos
+# de GitHub en cada corrida (--remote-components); así quedan fijados en el lock.
+descargas = ["yt-dlp[default]"]
 
 [project.scripts]
 witral = "witral.server:main"

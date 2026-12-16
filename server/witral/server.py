@@ -38,6 +38,7 @@ from . import trabajos as TR
 from . import bitacora as BIT
 from . import audio as AU
 from . import descompilar as DC
+from . import descargas as DE
 from .config import DestinoDesconocido
 from .seguridad import RutaFueraDeRaiz
 
@@ -1957,6 +1958,45 @@ def transcribir(archivo: str, donde: str = "local", modelo: str = "medium",
         return AU.transcribir(lg, archivo, modelo, idioma, salida, vad, prompt, umbral)
     except (RutaFueraDeRaiz, T.TransporteError) as e:
         return f"error: {e}"
+
+
+# --- Descargas ----------------------------------------------------------------
+
+@mcp.tool()
+def bajar_youtube(url: str, formato: str = "original", salida: str = "",
+                  calidad: int = 0, resolucion: int = 0,
+                  donde: str = "local") -> str:
+    """
+    Baja el audio o el video de UN enlace de YouTube con yt-dlp. Se lanza como
+    TRABAJO y RETORNA DE INMEDIATO con el id: seguirlo con
+    run_esperar(id, donde, hasta_patron="^LISTO |ERROR"); la línea
+    'LISTO <ruta>' trae el archivo final.
+
+    'formato':
+    - "original" (por defecto): el audio tal como lo entrega YouTube (opus o
+      m4a), SIN recomprimir. Es la mejor calidad disponible.
+    - "mp3": convertido; 'calidad' en kbps (por defecto 320).
+    - "wav": convertido. No mejora la calidad; queda cómodo para editar.
+    - "mp4": video con audio; 'resolucion' es el alto MÁXIMO en píxeles (720,
+      1080…). Sin 'resolucion', la mejor disponible (sobre 1080p el video
+      viene en VP9/AV1, no en h264).
+
+    'salida': carpeta de destino; por defecto 'referencias' en la raíz del
+    lugar. El archivo se llama '<título> [<id>].<ext>'. Si el enlace trae una
+    lista, se baja SOLO ese video. Solo lugares locales.
+
+    Requiere el extra 'descargas' (uv sync --extra descargas --inexact) y,
+    para mp3/wav/mp4, ffmpeg en la máquina. Si YouTube empieza a rechazar las
+    descargas, lo primero es actualizar yt-dlp.
+    """
+    lg, aviso = _resolver(donde)
+    if aviso:
+        return aviso
+    try:
+        return DE.bajar_youtube(lg, url, formato, salida, calidad, resolucion)
+    except (RutaFueraDeRaiz, T.TransporteError) as e:
+        return f"error: {e}"
+
 
 
 @mcp.tool()

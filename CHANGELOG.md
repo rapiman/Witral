@@ -7,6 +7,29 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [No publicado]
 
+### Ronda 23 — bajar referencias de YouTube
+
+**Añadido**
+- `bajar_youtube(url, formato, salida, calidad, resolucion, donde)`: baja el
+  audio o el video de un enlace de YouTube con yt-dlp, como trabajo en segundo
+  plano. Formatos: `original` (el audio tal como viene, sin recomprimir), `mp3`
+  (320 kbps salvo que se pida otra calidad), `wav` y `mp4` (con tope de
+  resolución opcional). Destino por defecto: `referencias` en la raíz del
+  lugar. Si el enlace trae una lista, baja solo ese video. Solo lugares
+  locales.
+- Extra `descargas` en el `pyproject` (`uv sync --extra descargas --inexact`).
+  Para mp3, wav y mp4 hace falta además ffmpeg en la máquina; Witral lo busca
+  en el PATH y en las carpetas donde lo deja winget.
+- Si hay deno en la máquina, se le pasa a yt-dlp como runtime de JavaScript
+  (`--js-runtimes`): sin él yt-dlp avisa que pueden faltar formatos. El extra
+  es `yt-dlp[default]` para traer `yt-dlp-ejs`, los scripts que deno ejecuta;
+  así quedan fijados en el lock en vez de bajarse de GitHub en cada corrida.
+- Cada descarga usa una carpeta propia de intermedios: dos trabajos simultáneos
+  sobre el mismo video (uno en mp3 y otro en wav) se corrompían el archivo
+  intermedio entre sí.
+- `pruebas_ronda23.py`: URL aceptadas, argumentos por formato, escapado de la
+  línea que va a un `.cmd` y validaciones. No usa la red.
+
 ### Ronda 22 — reglas que impone la tool, y el documento que se contradecía
 
 Feedback de una sesión de trabajo contra un servidor remoto. De cuatro

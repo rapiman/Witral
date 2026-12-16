@@ -7,6 +7,47 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [No publicado]
 
+### Ronda 24 — referencias con tramo y origen, y cuatro fricciones de la base
+
+**Añadido**
+- `bajar_youtube`: tramo con `desde` / `hasta` (corte exacto; el tramo va en el
+  nombre del archivo), tope de duración `max_minutos` (30 por defecto), listas
+  con `lista=True` y `max_videos`, y un índice `referencias.tsv` en la carpeta
+  de destino con fecha, título, canal, duración, tramo, enlace y archivo. El
+  título, el autor y el enlace quedan además dentro del archivo (salvo en wav).
+- `bajar_youtube` acepta también Bandcamp, SoundCloud y Vimeo. Solo YouTube
+  está probado con descargas reales.
+- `limpiar_witral(dias, donde, confirmado)`: borra de `.witral/jobs` y
+  `.witral/tmp` lo que lleva más de `dias` sin modificarse. Sin `confirmado`
+  es un ensayo. No toca un trabajo que sigue corriendo, ni `bak`, ni la
+  papelera.
+- `python -m witral.probar <tool> clave=valor ...`: llama a una tool con el
+  código que hay en disco, sin reiniciar el servidor. Convierte cada valor al
+  tipo que la tool declara.
+- `pruebas_ronda24_red.py`: prueba opcional que baja de verdad un video de 19
+  segundos (entero, un tramo, el índice y el tope). Las pruebas sin red no
+  detectan que yt-dlp deje de aceptar un argumento.
+
+**Cambiado**
+- `WITRAL_PARA_CLAUDE.md` pasa a ser un núcleo de unas 220 líneas; el catálogo,
+  las limitaciones y el recetario se mudaron sin cambios a
+  `references/guia/*.md`, uno por área. Con el archivo único, la lectura
+  inicial se cortaba a la tercera parte.
+- En Windows, `run`, `run_async` y los trabajos releen el PATH del registro en
+  cada llamada: un programa instalado con el servidor corriendo se ve sin
+  reiniciar (`transporte.path_al_dia`).
+- El comillado de una línea que va a un `.cmd` vive en un solo lugar
+  (`transporte.comillas_cmd` / `linea_de_comando`). `transcribir` ya no rechaza
+  un `%` en el prompt.
+- `.gitignore`: `*.bak` y `*.bak-*`. La copia `server/lugares.json.bak-…` se
+  ofrecía en cada `git_publicar`.
+
+**Corregido**
+- Un tramo de audio pedido con `--download-sections` salía del doble de largo
+  (5 s pedidos, 10 s entregados) y, forzando el corte, yt-dlp lo recomprimía a
+  unos 80 kbps antes de convertirlo. El audio ahora se baja entero y se corta
+  al convertir.
+
 ### Ronda 23 — bajar referencias de YouTube
 
 **Añadido**

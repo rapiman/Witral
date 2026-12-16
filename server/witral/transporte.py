@@ -270,6 +270,18 @@ def _ejecutar_local(argv, *, cwd, entrada, timeout, env_extra=None) -> Resultado
         env.setdefault(k, v)
     if env_extra:
         env.update(env_extra)
+    # PATH al día: un programa instalado después de arrancar el servidor se ve
+    # sin reiniciar (ver path_al_dia). Con una lista de argumentos Windows
+    # busca el ejecutable con el PATH del proceso PADRE, no con el de 'env':
+    # si ese no lo encuentra y el PATH al día sí, se pasa la ruta completa.
+    if _os.name == "nt":
+        env["PATH"] = path_al_dia()
+        if (not usar_shell and argv and not _os.path.dirname(str(argv[0]))):
+            import shutil as _shutil
+            if _shutil.which(str(argv[0])) is None:
+                hallado = _shutil.which(str(argv[0]), path=env["PATH"])
+                if hallado:
+                    argv = [hallado] + list(argv[1:])
     # Asegurar TMP/TEMP válidos: el entorno heredado del cliente MCP puede
     # traerlos sin definir o con valores rotos (p. ej. "%TMP%" literal). La JVM
     # los necesita para crear el socket de su selector NIO; sin esto, Gradle/
@@ -347,6 +359,73 @@ def comillas(s: str) -> str:
     para no repetir esta lógica en cada archivo.
     """
     return "'" + s.replace("'", "'\\''") + "'"
+
+
+def comillas_cmd(s: str) -> str:
+    """
+    Un argumento para una línea que va a un .cmd de Windows (los trabajos de
+    trabajos.lanzar). ORIGEN ÚNICO, igual que `comillas` para POSIX: antes cada
+    tool resolvía esto por su cuenta (una rechazaba el %, otra lo duplicaba).
+
+    - SIEMPRE entre comillas dobles: un & o un | sueltos (una URL con
+      ?a=1&b=2) cortarían la línea en dos comandos.
+    - % duplicado: en un .cmd el % se expande aunque esté entre comillas.
+    - Barras invertidas finales duplicadas: `\\"` al cierre le escaparía la
+      comilla al programa que recibe el argumento.
+    - Una comilla doble adentro no tiene escape confiable en cmd: se rechaza.
+    """
+    if '"' in s:
+        raise TransporteError(
+            f"un argumento para cmd no puede llevar comillas dobles: {s!r}")
+    cola = len(s) - len(s.rstrip("\\"))
+    return '"' + s.replace("%", "%%") + "\\" * cola + '"'
+
+
+def linea_de_comando(partes: list[str], windows: bool) -> str:
+    """Arma UNA línea de comando a partir de sus argumentos, con el comillado
+    del shell que la va a leer: cmd (.cmd de un trabajo) o sh."""
+    q = comillas_cmd if windows else comillas
+    return " ".join(q(str(x)) for x in partes)
+
+
+def path_al_dia() -> str:
+    """
+    El PATH del proceso MÁS lo que el registro de Windows tiene hoy.
+
+    Un proceso conserva el PATH con que arrancó: si se instala un programa
+    (winget, un instalador) mientras Witral corre, sus comandos no lo ven hasta
+    reiniciar el servidor, y el error ("no se reconoce como comando") no dice
+    por qué. Aquí se relee el PATH de máquina y de usuario del registro y se
+    AGREGAN al final las carpetas que falten; las que ya estaban conservan su
+    orden. Fuera de Windows devuelve el PATH tal cual.
+    """
+    actual = _os.environ.get("PATH", "")
+    if _os.name != "nt":
+        return actual
+    try:
+        import winreg
+    except ImportError:
+        return actual
+    carpetas = [c for c in actual.split(_os.pathsep) if c]
+    vistas = {_os.path.normcase(c.rstrip("\\/")) for c in carpetas}
+    fuentes = (
+        (winreg.HKEY_LOCAL_MACHINE,
+         r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        (winreg.HKEY_CURRENT_USER, "Environment"),
+    )
+    for raiz, clave in fuentes:
+        try:
+            with winreg.OpenKey(raiz, clave) as k:
+                valor, _tipo = winreg.QueryValueEx(k, "Path")
+        except OSError:
+            continue
+        for c in winreg.ExpandEnvironmentStrings(str(valor)).split(_os.pathsep):
+            c = c.strip()
+            llave = _os.path.normcase(c.rstrip("\\/"))
+            if c and llave not in vistas:
+                vistas.add(llave)
+                carpetas.append(c)
+    return _os.pathsep.join(carpetas)
 
 
 def _es_error_conexion(e: Exception) -> bool:

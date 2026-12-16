@@ -1965,37 +1965,80 @@ def transcribir(archivo: str, donde: str = "local", modelo: str = "medium",
 @mcp.tool()
 def bajar_youtube(url: str, formato: str = "original", salida: str = "",
                   calidad: int = 0, resolucion: int = 0,
-                  donde: str = "local") -> str:
+                  desde: str = "", hasta: str = "", max_minutos: int = 30,
+                  lista: bool = False, max_videos: int = 25,
+                  indice: bool = True, donde: str = "local") -> str:
     """
-    Baja el audio o el video de UN enlace de YouTube con yt-dlp. Se lanza como
-    TRABAJO y RETORNA DE INMEDIATO con el id: seguirlo con
-    run_esperar(id, donde, hasta_patron="^LISTO |ERROR"); la línea
+    Baja el audio o el video de un enlace con yt-dlp. Pese al nombre, acepta
+    YouTube, Bandcamp, SoundCloud y Vimeo. Se lanza como TRABAJO y RETORNA DE
+    INMEDIATO con el id: seguirlo con run_esperar(id, donde,
+    hasta_patron="^LISTO |ERROR|does not pass filter"); la línea
     'LISTO <ruta>' trae el archivo final.
 
     'formato':
-    - "original" (por defecto): el audio tal como lo entrega YouTube (opus o
+    - "original" (por defecto): el audio tal como lo entrega el sitio (opus o
       m4a), SIN recomprimir. Es la mejor calidad disponible.
     - "mp3": convertido; 'calidad' en kbps (por defecto 320).
     - "wav": convertido. No mejora la calidad; queda cómodo para editar.
     - "mp4": video con audio; 'resolucion' es el alto MÁXIMO en píxeles (720,
-      1080…). Sin 'resolucion', la mejor disponible (sobre 1080p el video
+      1080...). Sin 'resolucion', la mejor disponible (sobre 1080p el video
       viene en VP9/AV1, no en h264).
 
-    'salida': carpeta de destino; por defecto 'referencias' en la raíz del
-    lugar. El archivo se llama '<título> [<id>].<ext>'. Si el enlace trae una
-    lista, se baja SOLO ese video. Solo lugares locales.
+    'desde' / 'hasta': baja SOLO ese tramo. En segundos (80) o como 1:20 /
+    1:02:03. Sirve uno solo: sin 'desde' parte del inicio, sin 'hasta' llega
+    al final. El archivo lleva el tramo en el nombre.
 
-    Requiere el extra 'descargas' (uv sync --extra descargas --inexact) y,
-    para mp3/wav/mp4, ffmpeg en la máquina. Si YouTube empieza a rechazar las
-    descargas, lo primero es actualizar yt-dlp.
+    'max_minutos' (por defecto 30): un video más largo NO se baja (el trabajo
+    termina sin 'LISTO' y el log dice 'does not pass filter'). 0 = sin tope.
+    Con 'hasta', el tope se le aplica al tramo y no al video entero.
+
+    'lista'=True: baja la lista entera, hasta 'max_videos' (por defecto 25),
+    en una subcarpeta con el nombre de la lista; sale un 'LISTO' por video.
+    Sin 'lista', de un enlace con lista se baja SOLO ese video.
+
+    'salida': carpeta de destino; por defecto 'referencias' en la raíz del
+    lugar. El archivo se llama '<título> [<id>].<ext>'. 'indice' (por defecto
+    True) agrega una línea por archivo a 'referencias.tsv' en esa carpeta
+    (fecha, título, canal, duración, tramo, enlace, archivo); además el título,
+    el autor y el enlace quedan dentro del archivo (salvo en wav).
+
+    Solo lugares locales. Requiere el extra 'descargas' (uv sync --extra
+    descargas --inexact) y ffmpeg para todo salvo "original" de un video
+    entero. Si un sitio empieza a rechazar las descargas, lo primero es
+    actualizar yt-dlp.
     """
     lg, aviso = _resolver(donde)
     if aviso:
         return aviso
     try:
-        return DE.bajar_youtube(lg, url, formato, salida, calidad, resolucion)
+        return DE.bajar_youtube(lg, url, formato, salida, calidad, resolucion,
+                                desde, hasta, max_minutos, lista, max_videos,
+                                indice)
     except (RutaFueraDeRaiz, T.TransporteError) as e:
         return f"error: {e}"
+
+
+@mcp.tool()
+def limpiar_witral(dias: int = 30, donde: str = "local",
+                   confirmado: bool = False) -> str:
+    """
+    Limpia lo que se acumula en '.witral' de un lugar LOCAL y nunca se borra
+    solo: 'jobs' (los logs de cada trabajo) y 'tmp'. Alcanza a lo que lleva
+    más de 'dias' sin modificarse (mínimo 1). No toca 'bak' (ya tiene su
+    propia rotación) ni la papelera (para eso está vaciar_papelera).
+
+    Sin confirmado=True es un ENSAYO: dice cuántos elementos y cuánto espacio
+    se liberaría por carpeta, con los más pesados de cada una, y no toca nada.
+    Con confirmado=True borra DEFINITIVAMENTE (no pasa por la papelera, que
+    también vive en '.witral'). Un trabajo que sigue corriendo no se borra.
+
+    OJO con 'tmp': ahí también quedan archivos que dejó el usuario o una
+    sesión anterior (scripts, comprimidos). Mirar el ensayo antes de confirmar.
+    """
+    lg, aviso = _resolver(donde)
+    if aviso:
+        return aviso
+    return S.limpiar_witral(lg, dias, confirmado)
 
 
 

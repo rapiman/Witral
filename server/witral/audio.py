@@ -15,7 +15,6 @@ minutos tarda minutos en CPU.
 from __future__ import annotations
 
 import base64
-import subprocess
 import sys
 from pathlib import Path
 
@@ -42,13 +41,11 @@ def transcribir(lugar: Lugar, archivo: str, modelo: str = "medium",
         if salida:
             args += ["--salida", str(normalizar(lugar.raiz, salida))]
         partes = [sys.executable, str(_SCRIPT), str(p)] + args
-        if lugar.es_windows:
-            # El comando va a un .cmd: ahí % se expande aunque esté entre comillas.
-            if "%" in prompt or '"' in prompt:
-                return "error: el prompt no puede llevar % ni comillas dobles (van a un .cmd)"
-            cmd = subprocess.list2cmdline(partes)
-        else:
-            cmd = " ".join(T.comillas(x) for x in partes)
+        # El comillado del .cmd vive en transporte.comillas_cmd (el % ya no es
+        # problema: se duplica ahí). Una comilla doble no tiene escape confiable.
+        if lugar.es_windows and '"' in prompt:
+            return "error: el prompt no puede llevar comillas dobles (van a un .cmd)"
+        cmd = T.linea_de_comando(partes, lugar.es_windows)
         destino = Path(args[args.index("--salida") + 1]) if salida else p.parent
     else:
         src = base64.b64encode(_SCRIPT.read_bytes()).decode("ascii")

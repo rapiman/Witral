@@ -1,10 +1,11 @@
 """
-Pruebas de la ronda 23: `bajar_youtube`.
+Pruebas de la ronda 23: `bajar_youtube`, lo básico.
 
 Lógica pura: qué URL se acepta, cómo se arman los argumentos de yt-dlp por
-formato, cómo se escapa una línea que va a un .cmd, y las validaciones previas
-a lanzar. NO descarga nada ni necesita red: ninguna prueba llega a lanzar el
-trabajo.
+formato y las validaciones previas a lanzar. NO descarga nada ni necesita red:
+ninguna prueba llega a lanzar el trabajo. Lo que vino después (fragmentos,
+listas, tope, índice) está en pruebas_ronda24.py; la descarga de verdad, en
+pruebas_ronda24_red.py.
 
 Correr:  .venv\\Scripts\\python.exe pruebas_ronda23.py
 """
@@ -44,31 +45,31 @@ for u in [
     "http://m.youtube.com/watch?v=abc",
     "https://www.youtube-nocookie.com/embed/abc",
 ]:
-    ok(D._es_youtube(u), f"sí: {u}")
+    ok(D.sitio_de(u) == "YouTube", f"sí: {u}")
 for u in [
     "",
     "youtube.com/watch?v=abc",                 # sin esquema
     "ftp://youtube.com/watch?v=abc",
-    "https://vimeo.com/123",
     "https://youtube.com.malo.net/watch?v=abc",  # youtube.com como subdominio ajeno
     "https://noyoutube.com/watch?v=abc",
     "file:///C:/Windows/win.ini",
 ]:
-    ok(not D._es_youtube(u), f"no: {u!r}")
+    ok(D.sitio_de(u) == "", f"no: {u!r}")
 
 print("\n--- argumentos comunes ---")
-a = D.argumentos(URL, "original", r"D:\ref", "")
+a = D.argumentos(URL, "original", r"D:\ref")
 ok("--no-playlist" in a, "una lista no se baja entera")
 ok(a[-1] == URL, "la URL va al final")
 ok(par(a, "-P") == r"D:\ref", "destino con -P")
+ok(par(a, "-o") == "%(title)s [%(id)s].%(ext)s", "nombre: título + id")
 ok(par(a, "--print") == "after_move:LISTO %(filepath)s", "marca LISTO con la ruta final")
 ok("--ffmpeg-location" not in a, "sin ffmpeg no se pasa --ffmpeg-location")
 ok(not any(x.startswith("temp:") for x in a), "sin 'temporal' no hay carpeta de intermedios")
-a2 = D.argumentos(URL, "mp3", r"D:\ref", "ff", temporal=r"D:\t\bajar-1")
+a2 = D.argumentos(URL, "mp3", r"D:\ref", ffmpeg="ff", temporal=r"D:\t\bajar-1")
 ok(r"temp:D:\t\bajar-1" in a2, "intermedios en carpeta propia del trabajo")
 ok(par(a2, "-P") == r"D:\ref", "el destino final no cambia")
 ok("--js-runtimes" not in a2, "sin deno no se pasa --js-runtimes")
-a3 = D.argumentos(URL, "mp3", r"D:\ref", "ff", deno=r"C:\d\deno.exe")
+a3 = D.argumentos(URL, "mp3", r"D:\ref", ffmpeg="ff", deno=r"C:\d\deno.exe")
 ok(par(a3, "--js-runtimes") == r"deno:C:\d\deno.exe", "deno con su ruta")
 
 print("\n--- cada trabajo recibe una carpeta de intermedios distinta ---")
@@ -86,34 +87,29 @@ ok(_c2.exists(), "una carpeta con intermedios NO se borra")
 print("\n--- original: no recomprime ---")
 ok("-x" not in a, "sin ffmpeg: no se extrae (queda el contenedor)")
 ok("--audio-format" not in a, "sin ffmpeg: sin conversión")
-a = D.argumentos(URL, "original", r"D:\ref", r"C:\ff\ffmpeg.exe")
+a = D.argumentos(URL, "original", r"D:\ref", ffmpeg=r"C:\ff\ffmpeg.exe")
 ok("-x" in a and "--audio-format" not in a, "con ffmpeg: -x sin formato (copia el códec)")
 ok(par(a, "--ffmpeg-location") == r"C:\ff\ffmpeg.exe", "se pasa la ruta de ffmpeg")
 ok(par(a, "-f") == "bestaudio/best", "mejor audio")
 
 print("\n--- mp3 y wav ---")
-a = D.argumentos(URL, "mp3", "d", "ff")
+a = D.argumentos(URL, "mp3", "d", ffmpeg="ff")
 ok(par(a, "--audio-format") == "mp3", "mp3: formato")
 ok(par(a, "--audio-quality") == "320K", "mp3: 320 kbps por defecto")
-a = D.argumentos(URL, "mp3", "d", "ff", calidad=192)
+a = D.argumentos(URL, "mp3", "d", ffmpeg="ff", calidad=192)
 ok(par(a, "--audio-quality") == "192K", "mp3: calidad pedida")
-a = D.argumentos(URL, "wav", "d", "ff")
+a = D.argumentos(URL, "wav", "d", ffmpeg="ff")
 ok(par(a, "--audio-format") == "wav", "wav: formato")
 ok("--audio-quality" not in a, "wav: sin bitrate")
 
 print("\n--- mp4 ---")
-a = D.argumentos(URL, "mp4", "d", "ff")
+a = D.argumentos(URL, "mp4", "d", ffmpeg="ff")
 ok(par(a, "-f") == "bv*+ba/b", "mp4 sin tope: mejor resolución")
 ok(par(a, "--merge-output-format") == "mp4", "mp4: contenedor")
 ok(par(a, "-S").startswith("res,"), "mp4: la resolución manda sobre el códec")
 ok("-x" not in a, "mp4: no extrae audio")
-a = D.argumentos(URL, "mp4", "d", "ff", resolucion=720)
+a = D.argumentos(URL, "mp4", "d", ffmpeg="ff", resolucion=720)
 ok(par(a, "-f") == "bv*[height<=720]+ba/b[height<=720]", "mp4 con tope de alto")
-
-print("\n--- línea para un .cmd ---")
-ok(D._arg_cmd("a&b") == '"a&b"', "& queda entre comillas (no corta la línea)")
-ok(D._arg_cmd("%(title)s") == '"%%(title)s"', "% duplicado (un .cmd lo expande)")
-ok(D._arg_cmd("sin espacios") == '"sin espacios"', "siempre entre comillas")
 
 print("\n--- validaciones antes de lanzar (no lanzan nada) ---")
 tmp = tempfile.mkdtemp(prefix="witral_r23_")
@@ -127,7 +123,7 @@ def err(lugar, *args, **kw):
 
 ok(err(local, URL, "flac").startswith("error: formato"), "formato desconocido")
 ok("solo en lugares locales" in err(remoto, URL), "lugar remoto")
-ok("no es de YouTube" in err(local, "https://vimeo.com/1"), "URL ajena")
+ok("sitio aceptado" in err(local, "https://ejemplo.org/1"), "URL ajena")
 ok("comillas" in err(local, URL + '"x'), "URL con comillas dobles")
 ok("solo a formato=\"mp3\"" in err(local, URL, "wav", calidad=192), "calidad fuera de mp3")
 ok("solo a formato=\"mp4\"" in err(local, URL, "mp3", resolucion=720), "resolución fuera de mp4")

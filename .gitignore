@@ -2,6 +2,10 @@
 lugares.json
 server/lugares.json
 server/witral/lugares.json
+# Copias de respaldo hechas a mano (lugares.json.bak-20260820): llevan la misma
+# config que el original y `git add .` las ofrecía en cada commit.
+*.bak
+*.bak-*
 
 # Witral runtime
 .witral/

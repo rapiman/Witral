@@ -195,6 +195,9 @@ def lanzar(lugar: Lugar, comando: str, al_terminar: str = "") -> str:
             # de uno lanzado por gradle_build.
             entorno = dict(os.environ)
             entorno.update(T.entorno_jvm(lugar.raiz))
+            # PATH al día: el trabajo ve lo instalado después de arrancar el
+            # servidor (ver transporte.path_al_dia).
+            entorno["PATH"] = T.path_al_dia()
             proc = subprocess.Popen(
                 ["cmd", "/c", str(bat)], cwd=lugar.raiz, env=entorno,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

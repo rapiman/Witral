@@ -132,6 +132,7 @@ PROTEGIDAS = [
 OBJETIVOS = [
     Path("witral"),                       # el paquete del servidor
     Path("..") / "WITRAL_PARA_CLAUDE.md",
+    Path("..") / "references" / "guia",   # los anexos de la guía (ronda 24)
     Path("..") / "SKILL.md",
     Path("..") / "README.md",
     Path("..") / "INSTALL.md",
@@ -141,7 +142,7 @@ OBJETIVOS = [
 def archivos():
     for obj in OBJETIVOS:
         if obj.is_dir():
-            for p in sorted(obj.rglob("*.py")):
+            for p in sorted(list(obj.rglob("*.py")) + list(obj.rglob("*.md"))):
                 if "__pycache__" in p.parts or ".venv" in p.parts:
                     continue
                 yield p

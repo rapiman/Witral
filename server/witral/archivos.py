@@ -119,8 +119,8 @@ def subir_b64(lugar: Lugar, ruta: str, contenido_b64: str,
     permite subir archivos grandes por trozos en varias llamadas.
 
     ALCANCE REAL: sirve hasta el orden de cientos de KB. Un archivo de varios MB
-    son decenas de llamadas y no es el camino — para eso está la receta de la
-    sección 5 de WITRAL_PARA_CLAUDE.md: bajarlo del sandbox a la máquina del
+    son decenas de llamadas y no es el camino — para eso está la receta del
+    recetario (references/guia/recetario.md): bajarlo del sandbox a la máquina del
     usuario por el puente de dispositivos, y de ahí al lugar remoto con `copiar`
     (SFTP), que no tiene ese tope.
     """
